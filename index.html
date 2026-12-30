@@ -427,6 +427,7 @@ function buyClosedShops(g) {
         buyer.money -= SHOP_PRICE;
         buyer.bought.push({ shop: target.id, round: g.round });
         target.out = false;
+        target.traitor = true;
         target.closedRound = 0;
         target.money = START_MONEY;
         target.visitors = 0;
@@ -740,26 +741,26 @@ function drawClosedSign(ctx, h) {
         });
     });
 }
-function drawStall(ctx, h, stripe, id, money, flash, closed) {
+function drawStall(ctx, h, stripe, id, money, flash, closed, traitorShop = false) {
     const x = Math.round(h.left);
     const y = Math.round(h.top);
     const w = h.shopW;
     const height = h.shopH;
     px(ctx, x + 2, y + height, w, 2, "rgba(40,35,20,0.18)");
-    px(ctx, x + 2, y + 8, w - 4, height - 8, (closed ? "#555555" : "#6b4226"));
-    px(ctx, x + 4, y + 10, w - 8, height - 12, (closed ? "#888888" : "#b47d4d"));
+    px(ctx, x + 2, y + 8, w - 4, height - 8, (closed ? "#555555" : traitorShop ? BLACK : "#6b4226"));
+    px(ctx, x + 4, y + 10, w - 8, height - 12, (closed ? "#888888" : traitorShop ? BLACK : "#b47d4d"));
     const stripes = 7;
     for (let i = 0; i < stripes; i++) {
         const a = Math.round(x + (i * w) / stripes);
         const b = Math.round(x + ((i + 1) * w) / stripes);
-        const colour = closed ? (i % 2 === 0 ? "#777777" : "#c8c8c8") : i % 2 === 0 ? stripe : (closed ? "#c8c8c8" : "#f4efe4");
+        const colour = closed ? (i % 2 === 0 ? "#777777" : "#c8c8c8") : traitorShop ? (i % 2 === 0 ? BLACK : "#303030") : i % 2 === 0 ? stripe : "#f4efe4";
         px(ctx, a, y + 1, b - a, 9, colour);
         px(ctx, a + 1, y + 10, b - a - 2, 1, colour);
     }
-    px(ctx, x + 1, y, w - 2, 1, (closed ? "#505050" : "#5a3820"));
+    px(ctx, x + 1, y, w - 2, 1, (closed ? "#505050" : traitorShop ? BLACK : "#5a3820"));
     const upperHeight = w > 50 ? 37 : 33;
-    px(ctx, x, y + upperHeight - 7, w, 3, (closed ? "#aaa9a5" : "#e0b982"));
-    px(ctx, x + 1, y + upperHeight - 4, w - 2, 4, (closed ? "#666666" : "#7d4f2d"));
+    px(ctx, x, y + upperHeight - 7, w, 3, (closed ? "#aaa9a5" : traitorShop ? "#303030" : "#e0b982"));
+    px(ctx, x + 1, y + upperHeight - 4, w - 2, 4, (closed ? "#666666" : traitorShop ? BLACK : "#7d4f2d"));
     const label = String(id + 1);
     const lw = label.length * 5 + 5;
     px(ctx, x + 3, y + 1, lw, 9, "#fff6df");
@@ -914,7 +915,7 @@ function draw(ctx, g, now, f) {
         const h = homeOf(i, g);
         const p = g.players[i];
         const flash = now - p.paidAt >= 0 && now - p.paidAt < 900;
-        drawStall(ctx, h, stripes[i % stripes.length], i, f.spectator ? p.money : null, flash, p.out);
+        drawStall(ctx, h, stripes[i % stripes.length], i, f.spectator ? p.money : null, flash, p.out, f.reveal && p.traitor);
         drawDoor(ctx, h, p.out ? 0 : doors[i], p.out);
     }
     const moving = g.phase === "walk" || g.phase === "back";
@@ -1651,9 +1652,9 @@ function App() {
                     pounds(SHOP_PRICE),
                     ", keeping at least ",
                     pounds(BUY_THRESHOLD - SHOP_PRICE),
-                    " to run their own shop. Faithful players never buy shops. A new owner moves in with ",
+                    " to run their own shop. Faithful players never buy shops. A new traitor moves in with ",
                     pounds(START_MONEY),
-                    " and takes the same role as the previous owner, faithful or traitor. If no shop is closed, they wait until a later round. The town keeps going round after round until you start a new town.")),
+                    " and runs the shop as a traitor from then on. If no shop is closed, they wait until a later round. The town keeps going round after round until you start a new town.")),
             h("span", { style: { display: "none" } }, tick))));
 }
 
