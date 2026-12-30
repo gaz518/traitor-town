@@ -174,7 +174,9 @@ function render(){
 }
 
 "use strict";
-const TOP = 38;
+const TOP = 30;
+const HOUSING_H = 64;
+const WAGE = 25;
 const WALK_MS = 6500;
 const EAT_MS = 3000;
 const BACK_MS = 6500;
@@ -188,7 +190,7 @@ const BUY_THRESHOLD = 1000;
 const MIN_CLOSED_ROUNDS = 25;
 const SUPPORT_ROUNDS = 2;
 const SUPPORT_THRESHOLD = 300;
-const SOLD_MS = 3200;
+const SOLD_MS = 4500;
 function pounds(amount) {
     return "£" + String(amount).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
@@ -203,8 +205,8 @@ function layout(n) {
     const rows = Math.ceil(n / cols);
     const cellW = (n === 50 ? 55 : 46) + laneGap(cols);
     const width = laneGap(cols) + cols * cellW;
-    const cellH = n === 50 ? 66 : 59;
-    return { cols, rows, cellW, cellH, W: width, H: TOP + rows * cellH + 8 };
+    const cellH = n === 50 ? 63 : 57;
+    return { cols, rows, cellW, cellH, W: width, H: TOP + rows * cellH + HOUSING_H };
 }
 function gridPos(i, cols) {
     const r = Math.floor(i / cols);
@@ -233,6 +235,31 @@ function homeOf(i, L) {
         shopH,
     };
 }
+function houseCount(cols) {
+    return cols === 5 ? 10 : 12;
+}
+function residentialY(g) {
+    return TOP + g.rows * g.cellH + 56;
+}
+function alleyX(g) {
+    return laneGap(g.cols) / 2 + (Math.floor(g.cols / 2)) * g.cellW;
+}
+function houseOf(i, g) {
+    const count = houseCount(g.cols);
+    const half = count / 2;
+    const index = ((i % count) + count) % count;
+    const alley = alleyX(g);
+    const leftEnd = alley - 9;
+    const rightStart = alley + 9;
+    const slot = index < half ? (leftEnd - 3) / half : (g.W - 3 - rightStart) / half;
+    const left = index < half ? 3 + index * slot : rightStart + (index - half) * slot;
+    return { x: Math.round(left + slot / 2), left, width: slot, top: TOP + g.rows * g.cellH + 9 };
+}
+function housePoint(i, house, g) {
+    const h = houseOf(house, g);
+    const spread = Math.min(7, h.width / 4);
+    return { x: h.x + ((i % 3) - 1) * spread, y: residentialY(g) };
+}
 function makeGame(size, speed, now) {
     const L = layout(size);
     const traitors = size === 50 ? 3 : 6;
@@ -240,7 +267,8 @@ function makeGame(size, speed, now) {
     const traitorSet = new Set(cornerIds);
     const players = [];
     for (let i = 0; i < size; i++) {
-        const h = homeOf(i, L);
+        const house = i % houseCount(L.cols);
+        const h = housePoint(i, house, L);
         players.push({
             id: i,
             traitor: traitorSet.has(i),
@@ -274,6 +302,7 @@ function makeGame(size, speed, now) {
             ownerRound: 0,
             boughtBy: -1,
             soldAt: -1e9,
+            house,
         });
     }
     return {
@@ -296,9 +325,19 @@ function makeGame(size, speed, now) {
         lastVisitors: new Array(size).fill(0),
         shopsReopened: 0,
         purchasedRound: 0,
+        workers: [],
+        nextId: size,
+        idleStart: -1,
     };
 }
-// Lanes -1 and cols - 1 are the matching outer edges of the town.
+function residentById(g, id) {
+    if (id < g.players.length)
+        return g.players[id] ?? null;
+    return g.workers.find((p) => p.id === id) ?? null;
+}
+function residents(g) {
+    return g.workers.length ? g.players.concat(g.workers) : g.players;
+}
 function laneX(g, col) {
     return laneGap(g.cols) / 2 + (col + 1) * g.cellW;
 }
@@ -315,37 +354,72 @@ function doorway(g, shop) {
         lane: { x, y: laneY(g, r) },
     };
 }
-function routeBetween(g, from, to) {
-    const a = g.players[from];
-    const ca = gridPos(from, g.cols);
-    const cb = gridPos(to, g.cols);
-    const dest = doorway(g, to);
-    const homeLane = ca.c === 0 ? -1 : ca.c;
-    const startLane = { x: laneX(g, homeLane), y: laneY(g, ca.r) };
-    const endLane = dest.lane;
-    const points = a.ownerRound === g.round && a.soldAt !== -1e9
-        ? [{ x: a.x, y: a.y }, { x: a.x, y: laneY(g, ca.r) }, startLane]
-        : [{ x: a.hx, y: a.hy }, startLane];
-    if (ca.r === cb.r) {
-        points.push(endLane);
+function accessPath(g, p) {
+    const ry = residentialY(g);
+    const last = laneY(g, g.rows - 1);
+    if (Math.abs(p.y - ry) < 0.01)
+        return { points: [{ x: p.x, y: p.y }], lane: { x: p.x, y: ry } };
+    for (let r = 0; r < g.rows; r++) {
+        const y = laneY(g, r);
+        if (Math.abs(p.y - y) < 0.01)
+            return { points: [{ x: p.x, y: p.y }], lane: { x: p.x, y } };
+    }
+    let y;
+    if (p.y > last) {
+        if (Math.abs(p.x - alleyX(g)) < 0.01 && p.y - last < ry - p.y)
+            y = last;
+        else
+            y = ry;
     }
     else {
-        // Choose the vertical lane that gives the shortest walk along the footpaths.
-        let best = 0;
-        let bestD = Infinity;
-        for (let col = -1; col < g.cols; col++) {
-            const x = laneX(g, col);
-            const d = Math.abs(startLane.x - x) + Math.abs(x - endLane.x);
-            if (d < bestD) {
-                bestD = d;
-                best = col;
+        const row = Math.max(0, Math.min(g.rows - 1, Math.floor((p.y - TOP) / g.cellH)));
+        y = laneY(g, row);
+        if (p.y > y && row + 1 < g.rows)
+            y = laneY(g, row + 1);
+    }
+    const lane = { x: p.x, y };
+    return { points: [{ x: p.x, y: p.y }, lane], lane };
+}
+function navigate(g, from, to) {
+    const a = accessPath(g, from);
+    const b = accessPath(g, to);
+    const points = a.points.slice();
+    const start = a.lane;
+    const end = b.lane;
+    if (Math.abs(start.y - end.y) >= 0.01) {
+        const ry = residentialY(g);
+        let x = alleyX(g);
+        if (Math.abs(start.y - ry) >= 0.01 && Math.abs(end.y - ry) >= 0.01) {
+            let bestD = Infinity;
+            for (let col = -1; col < g.cols; col++) {
+                const candidate = laneX(g, col);
+                const d = Math.abs(start.x - candidate) + Math.abs(candidate - end.x);
+                if (d < bestD) {
+                    bestD = d;
+                    x = candidate;
+                }
             }
         }
-        const x = laneX(g, best);
-        points.push({ x, y: startLane.y }, { x, y: endLane.y }, endLane);
+        points.push({ x, y: start.y }, { x, y: end.y });
     }
-    points.push(dest.threshold);
+    points.push(end);
+    for (let i = b.points.length - 2; i >= 0; i--)
+        points.push(b.points[i]);
     return points.filter((p, i) => i === 0 || Math.hypot(p.x - points[i - 1].x, p.y - points[i - 1].y) > 0.01);
+}
+function houseDoor(g, p) {
+    const h = houseOf(p.house ?? 0, g);
+    return { x: h.x, y: h.top + 32 };
+}
+function houseRoute(g, p, to) {
+    // Step out of the house, then go through the single alley to the town.
+    const door = houseDoor(g, p);
+    const ry = residentialY(g);
+    const rest = navigate(g, { x: door.x, y: ry }, to);
+    return [door, ...rest];
+}
+function routeBetween(g, p, to) {
+    return houseRoute(g, p, doorway(g, to).threshold);
 }
 function routeLength(route) {
     let length = 0;
@@ -353,10 +427,19 @@ function routeLength(route) {
         length += Math.hypot(route[i].x - route[i - 1].x, route[i].y - route[i - 1].y);
     return length;
 }
+const routeLengths = new WeakMap();
+function cachedLength(route) {
+    let length = routeLengths.get(route);
+    if (length === undefined) {
+        length = routeLength(route);
+        routeLengths.set(route, length);
+    }
+    return length;
+}
 function followRoute(p, route, progress) {
     if (!route.length)
         return;
-    let remaining = routeLength(route) * Math.max(0, Math.min(1, progress));
+    let remaining = cachedLength(route) * Math.max(0, Math.min(1, progress));
     for (let i = 1; i < route.length; i++) {
         const a = route[i - 1];
         const b = route[i];
@@ -387,20 +470,43 @@ function payForMeal(g, p, now) {
 function flushPayments(g) {
     for (const p of g.players)
         payForMeal(g, p, -1e9);
+    for (const p of g.workers)
+        payForMeal(g, p, -1e9);
 }
 // Close shops only after every meal in the round has been paid, so all owners
 // get the full round's income before anyone is eliminated.
 function closeBrokeShops(g, keepDining = false) {
     for (const p of g.players) {
         if (!p.out && p.money < MEAL_PRICE) {
+            const worker = {
+                ...p,
+                id: g.nextId++,
+                out: false,
+                worker: true,
+                formerShop: p.id,
+                closedRound: g.round,
+                bought: p.bought.slice(),
+                route: p.route.slice(),
+                leisure: undefined,
+                moveRoute: undefined,
+                soldAt: -1e9,
+            };
+            if (!(keepDining && worker.inside)) {
+                worker.x = worker.hx;
+                worker.y = worker.hy;
+                worker.dest = -1;
+                worker.inside = false;
+            }
+            g.workers.push(worker);
             p.out = true;
             p.closedRound = g.round;
-            if (keepDining && p.inside)
-                continue;
+            p.formerWorker = worker.id;
+            p.money = 0;
             p.x = p.hx;
             p.y = p.hy;
             p.dest = -1;
             p.inside = false;
+            p.route = [];
         }
     }
 }
@@ -447,13 +553,21 @@ function buyClosedShops(g) {
         target.ownerRound = g.round;
         target.boughtBy = buyer.id;
         target.soldAt = -1;
-        const door = doorway(g, target.id).threshold;
+        const newPerson = g.nextId++;
+        target.house = (newPerson * 3 + 1) % houseCount(g.cols);
+        const home = housePoint(newPerson, target.house, g);
+        target.hx = home.x;
+        target.hy = home.y;
+        const door = houseDoor(g, target);
+        const shop = homeOf(target.id, g);
         target.x = door.x;
         target.y = door.y;
         target.sx = door.x;
         target.sy = door.y;
-        target.tx = door.x;
-        target.ty = door.y;
+        target.tx = shop.x;
+        target.ty = shop.y;
+        target.leisure = undefined;
+        target.moveRoute = houseRoute(g, target, { x: shop.x, y: shop.y });
         g.shopsReopened++;
     }
 }
@@ -467,10 +581,10 @@ function updateNewOwners(g, now) {
         if (p.soldAt === -1)
             p.soldAt = now;
         const age = now - p.soldAt;
-        const d = doorway(g, p.id);
-        const homeLane = { x: p.hx, y: d.lane.y };
-        const route = [d.threshold, d.lane, homeLane, { x: p.hx, y: p.hy }];
-        followRoute(p, route, Math.max(0, (age - 2200) / 1000));
+        const shop = homeOf(p.id, g);
+        if (!p.moveRoute)
+            p.moveRoute = houseRoute(g, p, { x: shop.x, y: shop.y });
+        followRoute(p, p.moveRoute, Math.max(0, (age - 400) / (SOLD_MS - 900)));
         if (age >= SOLD_MS)
             p.soldAt = -1e9;
     }
@@ -479,7 +593,7 @@ function settle(g) {
     flushPayments(g);
     closeBrokeShops(g);
     buyClosedShops(g);
-    for (const p of g.players) {
+    for (const p of residents(g)) {
         if (!saleActive(g, p)) {
             p.x = p.hx;
             p.y = p.hy;
@@ -487,23 +601,87 @@ function settle(g) {
         p.dest = -1;
         p.inside = false;
         p.route = [];
+        p.leisure = undefined;
     }
     g.phase = "idle";
+    g.idleStart = -1;
+}
+function updateIdle(g, now) {
+    if (g.phase !== "idle")
+        return;
+    if (g.idleStart < 0)
+        g.idleStart = now;
+    const elapsed = (now - g.idleStart) * g.speed;
+    for (const p of residents(g)) {
+        if (p.out || saleActive(g, p))
+            continue;
+        if (!p.leisure) {
+            const home = { x: p.hx, y: p.hy };
+            const visitsShop = !p.worker && p.id % 3 !== 0;
+            if (visitsShop) {
+                const shop = homeOf(p.id, g);
+                const route = navigate(g, home, { x: shop.x, y: shop.y });
+                p.leisure = { route, start: 1200 + ((p.id * 431) % 3000), duration: Math.min(9000, 4500 + routeLength(route) * 8), repeat: false };
+            }
+            else {
+                const h = houseOf(p.house ?? 0, g);
+                const direction = p.id % 2 === 0 ? 1 : -1;
+                const targetX = Math.max(h.left + 4, Math.min(h.left + h.width - 4, p.hx + direction * 6));
+                p.leisure = { route: [home, { x: targetX, y: residentialY(g) }], start: 1500 + ((p.id * 317) % 4000), duration: 2200, repeat: true };
+            }
+        }
+        const l = p.leisure;
+        // New owners remain beside their shop after moving in, until the next evening.
+        if (!p.worker && p.ownerRound === g.round && p.ownerRound > 0) {
+            const shop = homeOf(p.id, g);
+            p.x = shop.x;
+            p.y = shop.y;
+            continue;
+        }
+        const t = elapsed - l.start;
+        if (t <= 0) {
+            p.x = p.hx;
+            p.y = p.hy;
+        }
+        else if (l.repeat) {
+            const cycle = t % (l.duration * 4);
+            if (cycle < l.duration)
+                followRoute(p, l.route, cycle / l.duration);
+            else if (cycle < l.duration * 2)
+                followRoute(p, l.route, 1);
+            else if (cycle < l.duration * 3)
+                followRoute(p, l.route, 1 - (cycle - l.duration * 2) / l.duration);
+            else
+                followRoute(p, l.route, 0);
+        }
+        else {
+            const returnAt = Math.max(l.duration + 3000, 32000 - l.duration);
+            if (t < l.duration)
+                followRoute(p, l.route, t / l.duration);
+            else if (t < returnAt)
+                followRoute(p, l.route, 1);
+            else
+                followRoute(p, l.route, 1 - (t - returnAt) / l.duration);
+        }
+    }
 }
 function playRound(g, animate) {
     flushPayments(g);
     closeBrokeShops(g);
     buyClosedShops(g);
     const n = g.players.length;
+    const people = residents(g).filter((p) => !p.out);
     const arrivals = Array.from({ length: n }, () => []);
-    const dest = new Array(n).fill(-1);
+    const dest = new Map();
     const nextRound = g.round + 1;
     const supportCounts = new Array(n).fill(0);
     const newShops = g.players
         .filter((p) => p.traitor && !p.out && p.money >= MEAL_PRICE && p.ownerRound > 0 &&
         nextRound > p.ownerRound && nextRound - p.ownerRound <= SUPPORT_ROUNDS)
         .sort((a, b) => b.ownerRound - a.ownerRound || a.id - b.id);
-    for (const p of g.players) {
+    for (const p of people) {
+        if (p.worker)
+            p.money += WAGE;
         if (p.out || p.money < MEAL_PRICE)
             continue;
         const choices = [];
@@ -533,12 +711,16 @@ function playRound(g, animate) {
                 supportCounts[best]++;
             }
         }
-        dest[p.id] = pick;
+        dest.set(p.id, pick);
         arrivals[pick].push(p.id);
     }
-    for (const p of g.players) {
-        const d = dest[p.id];
+    for (const p of people) {
+        const d = dest.get(p.id) ?? -1;
         p.dest = d;
+        p.leisure = undefined;
+        p.route = [];
+        p.x = p.hx;
+        p.y = p.hy;
         if (d >= 0) {
             const slot = arrivals[d].indexOf(p.id);
             p.slot = slot;
@@ -546,7 +728,11 @@ function playRound(g, animate) {
             p.tx = spot.x;
             p.ty = spot.y;
             p.pending = d;
-            p.route = routeBetween(g, p.id, d);
+            if (animate) {
+                p.route = routeBetween(g, p, d);
+                p.x = p.route[0].x;
+                p.y = p.route[0].y;
+            }
         }
         else {
             p.tx = p.hx;
@@ -556,11 +742,6 @@ function playRound(g, animate) {
         p.sy = p.y;
         p.inside = false;
         p.soldAt = -1e9;
-        if (d < 0) {
-            p.route = [];
-            p.x = p.hx;
-            p.y = p.hy;
-        }
         const distance = routeLength(p.route);
         p.delay = 100 + Math.random() * 850;
         p.travel = Math.min(WALK_MS - p.delay, 1600 + distance * 8 + Math.random() * 900);
@@ -588,12 +769,14 @@ function enterShop(g, p, now) {
     payForMeal(g, p, now);
 }
 function updateMotion(g, now) {
-    if (g.phase === "idle")
+    if (g.phase === "idle") {
+        updateIdle(g, now);
         return;
+    }
     const sp = g.speed;
     const el = (now - g.phaseStart) * sp;
     if (g.phase === "walk") {
-        for (const p of g.players) {
+        for (const p of residents(g)) {
             if (p.dest < 0)
                 continue;
             if (el < p.delay) {
@@ -614,7 +797,7 @@ function updateMotion(g, now) {
             }
         }
         if (el >= WALK_MS + ENTER_MS) {
-            for (const p of g.players) {
+            for (const p of residents(g)) {
                 if (p.dest >= 0 && !p.inside)
                     enterShop(g, p, now);
             }
@@ -627,10 +810,12 @@ function updateMotion(g, now) {
     }
     else if (g.phase === "eat") {
         if (el >= EAT_MS) {
-            for (const p of g.players) {
+            for (const p of residents(g)) {
                 if (p.dest < 0)
                     continue;
-                p.route = p.route.slice().reverse();
+                p.route = navigate(g, doorway(g, p.dest).threshold, { x: p.hx, y: p.hy });
+                const remainingTime = Math.max(1000, BACK_MS - p.exitDelay - EXIT_MS);
+                p.travel = Math.max(p.travel, Math.min(remainingTime, 1600 + routeLength(p.route) * 8));
             }
             g.phase = "back";
             g.phaseStart = now;
@@ -638,7 +823,7 @@ function updateMotion(g, now) {
     }
     else if (g.phase === "back") {
         let finished = true;
-        for (const p of g.players) {
+        for (const p of residents(g)) {
             if (p.dest < 0)
                 continue;
             const d = doorway(g, p.dest);
@@ -810,7 +995,7 @@ function doorPulse(t, start, full, closing, end) {
 function shopDoors(g, now) {
     const doors = new Array(g.players.length).fill(0);
     const el = (now - g.phaseStart) * g.speed;
-    for (const p of g.players) {
+    for (const p of residents(g)) {
         if (p.dest < 0 || g.players[p.dest].out)
             continue;
         let open = 0;
@@ -827,7 +1012,7 @@ function shopDoors(g, now) {
     for (const p of g.players) {
         if (saleActive(g, p) && p.soldAt >= 0) {
             const age = now - p.soldAt;
-            doors[p.id] = Math.max(doors[p.id], doorPulse(age, 0, 180, 1200, 1600));
+            doors[p.id] = Math.max(doors[p.id], doorPulse(age, SOLD_MS - 900, SOLD_MS - 500, SOLD_MS - 250, SOLD_MS));
         }
     }
     return doors;
@@ -859,6 +1044,59 @@ function drawBell(ctx, cx, cy, swing) {
     px(ctx, -5, 2, 3, 5, "#f6dc7a");
     ctx.restore();
     px(ctx, cx - 10, cy - 6, 20, 3, "#5c4632");
+}
+function drawHousing(ctx, g, path, dark) {
+    const ry = residentialY(g);
+    const ax = alleyX(g);
+    const last = laneY(g, g.rows - 1);
+    const first = laneX(g, -1);
+    const end = laneX(g, g.cols - 1);
+    const edge = dark ? "#4e4030" : "#9c8057";
+    // A wider cobbled alleyway connects the houses to the town's footpaths.
+    ctx.fillStyle = edge;
+    ctx.fillRect(ax - 8, last - 3, 16, ry - last + 7);
+    ctx.fillRect(first - 5, ry - 5, end - first + 10, 10);
+    ctx.fillStyle = path;
+    ctx.fillRect(ax - 6, last - 3, 12, ry - last + 4);
+    ctx.fillRect(first - 4, ry - 3, end - first + 8, 7);
+    const walls = ["#f3dfb6", "#e9c59d", "#dce5c5", "#efd0b8", "#d8e2e5"];
+    const roofs = ["#a84d3e", "#526f91", "#8b5d83", "#b66c36", "#477c68"];
+    for (let i = 0; i < houseCount(g.cols); i++) {
+        const h = houseOf(i, g);
+        const w = Math.min(30, Math.floor(h.width - 5));
+        const x = h.x;
+        const top = h.top;
+        const bottom = top + 34;
+        const left = Math.round(x - w / 2);
+        ctx.fillStyle = path;
+        ctx.fillRect(x - 3, bottom - 1, 6, ry - bottom + 3);
+        px(ctx, left + w - 9, top + 1, 5, 12, "#49382c");
+        px(ctx, left + w - 8, top + 2, 3, 9, "#8e6350");
+        px(ctx, left + 2, top + 12, w - 4, 22, "#49382c");
+        px(ctx, left + 3, top + 12, w - 6, 21, walls[i % walls.length]);
+        px(ctx, left - 1, top + 11, w + 2, 4, "#49382c");
+        px(ctx, left + 1, top + 8, w - 2, 4, roofs[i % roofs.length]);
+        px(ctx, left + 4, top + 5, w - 8, 4, roofs[i % roofs.length]);
+        px(ctx, left + 8, top + 2, w - 16, 4, roofs[i % roofs.length]);
+        px(ctx, left + 11, top, w - 22, 3, roofs[i % roofs.length]);
+        px(ctx, left, top + 12, w, 1, roofs[i % roofs.length]);
+        px(ctx, x - 4, bottom - 13, 8, 13, "#49382c");
+        px(ctx, x - 3, bottom - 12, 6, 12, "#8b5a39");
+        px(ctx, x + 1, bottom - 6, 1, 1, "#ffe7a0");
+        for (const wx of [left + 4, left + w - 9]) {
+            px(ctx, wx, top + 17, 5, 6, "#49382c");
+            px(ctx, wx + 1, top + 18, 3, 4, "#ffe9a5");
+        }
+    }
+    ctx.fillStyle = edge;
+    for (let x = Math.ceil(first); x < end; x += 12) {
+        if (Math.abs(x - ax) > 8)
+            ctx.fillRect(x, ry + 1, 3, 1);
+    }
+    for (let y = last + 4, k = 0; y < ry - 3; y += 6, k++) {
+        ctx.fillRect(ax - 4 + (k % 2) * 2, y, 3, 1);
+        ctx.fillRect(ax + 2 - (k % 2), y + 3, 3, 1);
+    }
 }
 function draw(ctx, g, now, f) {
     const grass = f.dark ? "#3d5a38" : "#7fae62";
@@ -914,6 +1152,7 @@ function draw(ctx, g, now, f) {
         for (let y = TOP + 15; y < laneY(g, g.rows - 1); y += 17)
             ctx.fillRect(Math.floor(x), y, 1, 2);
     }
+    drawHousing(ctx, g, path, f.dark);
     const doors = shopDoors(g, now);
     const bellAge = (now - g.bellAnim) * g.speed;
     const ringing = bellAge >= 0 && bellAge < 1800;
@@ -942,11 +1181,10 @@ function draw(ctx, g, now, f) {
         drawDoor(ctx, h, p.out ? 0 : doors[i], p.out);
     }
     const moving = g.phase === "walk" || g.phase === "back";
-    const order = g.players.map((p, i) => i).sort((a, b) => g.players[a].y - g.players[b].y);
-    for (const i of order) {
-        const p = g.players[i];
-        if (p.inside)
-            continue;
+    const people = residents(g).filter((p) => !p.out && !p.inside);
+    people.sort((a, b) => a.y - b.y);
+    for (const p of people) {
+        const i = p.id;
         let body = NEUTRAL;
         let outline = "#5c4e3a";
         let traitorEyes = false;
@@ -961,15 +1199,26 @@ function draw(ctx, g, now, f) {
                 outline = "#6a5840";
             }
         }
-        if (p.out) {
-            body = f.reveal && p.traitor ? "#505050" : "#aaa9a5";
-            outline = "#686864";
-            traitorEyes = false;
-        }
         const el = (now - g.phaseStart) * g.speed;
-        const walking = p.dest >= 0 && ((g.phase === "walk" && el >= p.delay && el < p.delay + p.travel + ENTER_MS) ||
-            (g.phase === "back" && el >= p.exitDelay));
-        const step = moving && walking && Math.floor((now * g.speed) / 140) % 2 === 0;
+        let walking = p.dest >= 0 && ((g.phase === "walk" && el >= p.delay && el < p.delay + p.travel + ENTER_MS) ||
+            (g.phase === "back" && el >= p.exitDelay && el < p.exitDelay + EXIT_MS + p.travel));
+        walking = moving && walking;
+        if (g.phase === "idle" && p.leisure && g.idleStart >= 0) {
+            const l = p.leisure;
+            const t = (now - g.idleStart) * g.speed - l.start;
+            const newOwner = !p.worker && p.ownerRound === g.round && p.ownerRound > 0;
+            if (t > 0 && !newOwner) {
+                if (l.repeat) {
+                    const cycle = t % (l.duration * 4);
+                    walking = cycle < l.duration || (cycle >= l.duration * 2 && cycle < l.duration * 3);
+                }
+                else {
+                    const returnAt = Math.max(l.duration + 3000, 32000 - l.duration);
+                    walking = t < l.duration || (t >= returnAt && t < returnAt + l.duration);
+                }
+            }
+        }
+        const step = walking && Math.floor((now * g.speed) / 140) % 2 === 0;
         if (f.suspects.includes(i)) {
             ctx.strokeStyle = "#e23b3b";
             ctx.lineWidth = 2;
@@ -981,16 +1230,6 @@ function draw(ctx, g, now, f) {
             ctx.strokeRect(Math.round(p.x - 9), Math.round(p.y - 18), 18, 24);
         }
         drawPerson(ctx, p.x, p.y, scale, body, outline, step, traitorEyes);
-        if (p.out) {
-            ctx.strokeStyle = "#555550";
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.moveTo(p.x - 2, p.y - 7 * scale - 6);
-            ctx.lineTo(p.x + 2, p.y - 7 * scale - 2);
-            ctx.moveTo(p.x + 2, p.y - 7 * scale - 6);
-            ctx.lineTo(p.x - 2, p.y - 7 * scale - 2);
-            ctx.stroke();
-        }
     }
     // Keep spectator money and public closed signs readable while people walk past.
     for (const p of g.players) {
@@ -1018,11 +1257,11 @@ function draw(ctx, g, now, f) {
             continue;
         const body = f.reveal ? (p.traitor ? BLACK : LIGHTS[p.shade]) : NEUTRAL;
         const outline = f.reveal ? (p.traitor ? "#050505" : "#6a5840") : "#5c4e3a";
-        const movingIn = p.soldAt >= 0 && now - p.soldAt > 2200;
+        const movingIn = p.soldAt >= 0 && now - p.soldAt > 400 && now - p.soldAt < SOLD_MS - 500;
         drawPerson(ctx, p.x, p.y, scale, body, outline, movingIn && Math.floor(now / 140) % 2 === 0, f.reveal && p.traitor);
     }
     const dining = new Set();
-    for (const p of g.players)
+    for (const p of residents(g))
         if (p.inside && p.dest >= 0)
             dining.add(p.dest);
     for (const p of g.players) {
@@ -1097,7 +1336,7 @@ function draw(ctx, g, now, f) {
         const x = Math.round(Math.max(2, Math.min(g.W - w - 2, h.stallX - w / 2)));
         const y = Math.round(h.top + 10 - Math.sin(Math.min(1, age / 450) * Math.PI) * 4);
         ctx.save();
-        ctx.globalAlpha = age > 2700 ? Math.max(0, (SOLD_MS - age) / 500) : 1;
+        ctx.globalAlpha = age > SOLD_MS - 500 ? Math.max(0, (SOLD_MS - age) / 500) : 1;
         px(ctx, x + 2, y + 2, w, height, "#49351e");
         px(ctx, x, y, w, height, "#49351e");
         px(ctx, x + 2, y + 2, w - 4, height - 4, "#ffe16b");
@@ -1110,7 +1349,7 @@ function draw(ctx, g, now, f) {
         }
         else {
             ctx.font = "bold 8px monospace";
-            ctx.fillText("NEW OWNER", x + w / 2, y + 8, w - 4);
+            ctx.fillText("MOVING IN", x + w / 2, y + 8, w - 4);
             ctx.font = "bold 7px monospace";
             ctx.fillText("SOLD!", x + w / 2, y + 16, w - 4);
         }
@@ -1424,7 +1663,8 @@ function App() {
         const y = ((e.clientY - rect.top) / rect.height) * game.H;
         let best = -1;
         let bestD = 7;
-        for (const p of game.players) {
+        const people = residents(game).filter((p) => !p.out);
+        for (const p of people) {
             if (p.inside)
                 continue;
             const d = Math.hypot(p.x - x, p.y - 4 - y);
@@ -1442,9 +1682,22 @@ function App() {
                 }
             }
         }
+        if (best < 0 && y >= TOP + game.rows * game.cellH) {
+            for (let i = 0; i < houseCount(game.cols); i++) {
+                const h = houseOf(i, game);
+                if (x >= h.left && x < h.left + h.width) {
+                    const household = people.filter((p) => p.house === i);
+                    if (household.length) {
+                        const current = household.findIndex((p) => p.id === selected);
+                        best = household[(current + 1) % household.length].id;
+                    }
+                    break;
+                }
+            }
+        }
         if (best < 0) {
             bestD = 16;
-            for (const p of game.players) {
+            for (const p of people) {
                 if (p.inside)
                     continue;
                 const d = Math.hypot(p.x - x, p.y - 4 - y);
@@ -1507,7 +1760,7 @@ function App() {
         const game = gameRef.current;
         if (!game || suspects.length === 0)
             return;
-        const hits = suspects.filter((id) => game.players[id].traitor).length;
+        const hits = suspects.filter((id) => residentById(game, id)?.traitor).length;
         setAccused(true);
         setReveal(true);
         setScore("You caught " + hits + " of " + game.traitors + " traitors.");
@@ -1521,7 +1774,7 @@ function App() {
         setReveal(false);
         setTick((t) => t + 1);
     };
-    const sel = g && selected !== null ? g.players[selected] : null;
+    const sel = g && selected !== null ? residentById(g, selected) : null;
     const byMoney = g ? [...g.players].sort((a, b) => b.money - a.money || a.id - b.id).slice(0, 5) : [];
     const byVisitors = g ? [...g.players].sort((a, b) => b.visitors - a.visitors || a.id - b.id).slice(0, 5) : [];
     const box = {
@@ -1568,7 +1821,8 @@ function App() {
             "No. ",
             p.id + 1,
             !spectator && suspects.includes(p.id) ? "  · suspect" : "",
-            p.out ? "  · out" : ""),
+            p.out ? "  · closed" : "",
+            p.worker ? "  · worker" : ""),
         h("span", null, value)));
     const town = layout(Number(size));
     const townW = available
@@ -1616,14 +1870,16 @@ function App() {
             h("div", { style: { ...muted, marginTop: 10, fontWeight: 600 }, "aria-live": "polite" },
                 "Round ",
                 g ? g.round : 0,
-                " \u00B7 ",
+                " \u00B7 Shop owners: ",
                 remainingPlayers,
-                " of ",
-                Number(size),
-                " players still in the game \u00B7 ",
-                Number(size) - remainingPlayers,
-                " shops closed \u00B7 Shops reopened: ",
-                g ? g.shopsReopened : 0),
+                " \u00B7 Workers: ",
+                g ? g.workers.length : 0,
+                spectator ? " · Traitors: " + (g ? residents(g).filter((p) => !p.out && p.traitor).length : nTraitors) : "",
+                h("div", { style: { fontWeight: 400 } },
+                    "Shops closed: ",
+                    Number(size) - remainingPlayers,
+                    " \u00B7 Shops reopened: ",
+                    g ? g.shopsReopened : 0)),
             !spectator ? (h("div", { style: panel },
                 h("div", { style: { fontWeight: 600 } }, "Guess the traitors"),
                 h("p", { style: muted },
@@ -1642,17 +1898,30 @@ function App() {
             h("div", { style: panel },
                 h("div", { style: { fontWeight: 600 } }, sel ? "No. " + (sel.id + 1) : "Tap someone"),
                 sel ? (h("div", { style: { marginTop: 6, fontSize: 15, lineHeight: "22px" } },
-                    h("div", null,
+                    !sel.out ? h("div", null,
                         spectator ? "Spectator-only money: " : "Money: ",
-                        pounds(sel.money)),
-                    h("div", null,
+                        pounds(sel.money)) : null,
+                    !sel.worker && !sel.out ? h("div", null,
                         "Visitors to their stall: ",
-                        sel.visitors),
-                    h("div", null,
+                        sel.visitors) : null,
+                    !sel.out ? h("div", null,
                         "Meals eaten out: ",
-                        sel.meals),
-                    h("div", null, sel.out ? "Shop closed — out of the game since round " + sel.closedRound : "Shop open — still in the game"),
-                    sel.ownerRound > 0 ? h("div", null,
+                        sel.meals) : null,
+                    !sel.out ? h("div", null,
+                        "House ",
+                        ((sel.house ?? 0) + 1)) : null,
+                    sel.worker ? (h(Fragment, null,
+                        h("div", null, "No shop \u2014 works elsewhere (+\u00A325/day)"),
+                        h("div", null,
+                            "Former owner of shop #",
+                            (sel.formerShop ?? 0) + 1))) : sel.out ? (h(Fragment, null,
+                        h("div", null,
+                            "Shop closed since round ",
+                            sel.closedRound),
+                        sel.formerWorker !== undefined && g ? (h(Button, { label: "See former owner", variant: "quiet", onClick: () => setSelected(sel.formerWorker ?? null) })) : null)) : h("div", null,
+                        "Owns shop #",
+                        sel.id + 1),
+                    !sel.worker && !sel.out && sel.ownerRound > 0 ? h("div", null,
                         "New owner of #",
                         sel.id + 1,
                         " (round ",
@@ -1665,8 +1934,8 @@ function App() {
                         " (round ",
                         b.round,
                         ")")),
-                    sel.traitor && !sel.out && sel.money > BUY_THRESHOLD ? h("div", null, "Waiting to buy a shop that has been closed for at least 25 rounds") : null,
-                    showRoles ? h("div", null, sel.traitor ? "Traitor" : "Faithful") : null)) : (h("p", { style: muted }, "Tap a person or their stall on the map to see money and visitors."))),
+                    sel.traitor && !sel.out && !sel.worker && sel.money > BUY_THRESHOLD ? h("div", null, "Waiting to buy a shop that has been closed for at least 25 rounds") : null,
+                    showRoles ? h("div", null, sel.traitor ? "Traitor" : "Faithful") : null)) : (h("p", { style: muted }, "Tap a person or their stall on the map to see money and visitors. Tap a house repeatedly to see its residents."))),
             h("div", { style: panel },
                 h("div", { style: { fontWeight: 600 } }, "Most money"),
                 byMoney.map((p) => line(p, pounds(p.money))),
@@ -1675,11 +1944,25 @@ function App() {
             h("div", { style: { ...panel, marginTop: 12 } },
                 h("div", { style: { fontWeight: 600 } }, "How to play"),
                 h("p", { style: muted },
-                    "Everyone owns a food stall and starts with ",
+                    "Everyone lives in a house along the bottom of town. Every original player owns a food stall and starts with ",
                     pounds(START_MONEY),
-                    ". When it's dinner time \uD83C\uDF54, each person walks to someone else's stall and pays the owner ",
+                    ". Between dinners, people hang about at home or outside their own shop. When it's dinner time \uD83C\uDF54, everyone leaves their house and walks through the alley and along the footpaths to eat at another stall, paying the owner ",
                     pounds(MEAL_PRICE),
-                    ". Most can eat anywhere. A few traitors only eat at other traitors' stalls. After each round's meals are paid, anyone with under ",
+                    ", then walks home again. Most can eat anywhere. A few traitors only eat at other traitors' stalls. After each round's meals are paid, anyone with under ",
+                    pounds(MEAL_PRICE),
+                    " closes their shop and becomes a worker. Workers still live in the houses and receive ",
+                    pounds(WAGE),
+                    " each day from another job, which they spend eating out. They don't own a shop and can't buy one. Only traitors who own shops can buy closed shops. A traitor with more than ",
+                    pounds(BUY_THRESHOLD),
+                    " in their shop reopens the nearest closed shop that has been closed for at least ",
+                    MIN_CLOSED_ROUNDS,
+                    " rounds, at no cost. Each traitor can reopen one shop per round. Faithful players never buy shops. A new traitor comes out of a house and walks through the alley to their new shop with ",
+                    pounds(NEW_OWNER_MONEY),
+                    ", and runs it as a traitor from then on. For that shop's first ",
+                    SUPPORT_ROUNDS,
+                    " dinner rounds, every other traitor with more than ",
+                    pounds(SUPPORT_THRESHOLD),
+                    " eats there to help it get started. If several shops are new, these diners are split between them. If no closed shop is eligible, they wait until a later round. The town keeps going round after round until you start a new town. Most can eat anywhere. A few traitors only eat at other traitors' stalls. After each round's meals are paid, anyone with under ",
                     pounds(MEAL_PRICE),
                     " closes their shop and is out of the game. Only traitors can buy closed shops. A traitor with more than ",
                     pounds(BUY_THRESHOLD),
