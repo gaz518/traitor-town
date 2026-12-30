@@ -185,6 +185,7 @@ const START_MONEY = 500;
 const MEAL_PRICE = 25;
 const BUY_THRESHOLD = 1000;
 const SHOP_PRICE = 500;
+const MIN_CLOSED_ROUNDS = 20;
 const SOLD_MS = 3200;
 function pounds(amount) {
     return "£" + String(amount).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -413,7 +414,7 @@ function buyClosedShops(g) {
         let target = null;
         let nearest = Infinity;
         for (const shop of g.players) {
-            if (!shop.out)
+            if (!shop.out || g.round - shop.closedRound < MIN_CLOSED_ROUNDS)
                 continue;
             const pos = gridPos(shop.id, g.cols);
             const distance = Math.abs(from.c - pos.c) + Math.abs(from.r - pos.r);
@@ -972,8 +973,20 @@ function draw(ctx, g, now, f) {
     // Keep spectator money and public closed signs readable while people walk past.
     for (const p of g.players) {
         const flash = now - p.paidAt >= 0 && now - p.paidAt < 900;
-        if (p.out)
-            drawClosedSign(ctx, homeOf(p.id, g));
+        if (p.out) {
+            const h = homeOf(p.id, g);
+            drawClosedSign(ctx, h);
+            const remaining = Math.max(0, MIN_CLOSED_ROUNDS - (g.round - p.closedRound));
+            if (f.spectator && remaining > 0) {
+                ctx.save();
+                ctx.font = "bold 6px monospace";
+                ctx.textAlign = "left";
+                ctx.textBaseline = "middle";
+                ctx.fillStyle = "#f3efe5";
+                ctx.fillText(String(remaining), h.left + 4, h.top + h.shopH - 4);
+                ctx.restore();
+            }
+        }
         else if (f.spectator)
             drawWindow(ctx, homeOf(p.id, g), p.money, flash, p.id);
         drawDoor(ctx, homeOf(p.id, g), p.out ? 0 : doors[p.id], p.out);
@@ -1630,7 +1643,7 @@ function App() {
                         " (round ",
                         b.round,
                         ")")),
-                    sel.traitor && !sel.out && sel.money >= BUY_THRESHOLD ? h("div", null, "Waiting to buy a shop when one closes") : null,
+                    sel.traitor && !sel.out && sel.money >= BUY_THRESHOLD ? h("div", null, "Waiting to buy a shop that has been closed for at least 20 rounds") : null,
                     showRoles ? h("div", null, sel.traitor ? "Traitor" : "Faithful") : null)) : (h("p", { style: muted }, "Tap a person or their stall on the map to see money and visitors."))),
             h("div", { style: panel },
                 h("div", { style: { fontWeight: 600 } }, "Most money"),
@@ -1648,13 +1661,15 @@ function App() {
                     pounds(MEAL_PRICE),
                     " closes their shop and is out of the game. Only traitors can buy closed shops. A traitor with ",
                     pounds(BUY_THRESHOLD),
-                    " or more buys the nearest closed shop for ",
+                    " or more buys the nearest closed shop that has been closed for at least ",
+                    MIN_CLOSED_ROUNDS,
+                    " rounds for ",
                     pounds(SHOP_PRICE),
                     ", keeping at least ",
                     pounds(BUY_THRESHOLD - SHOP_PRICE),
                     " to run their own shop. Faithful players never buy shops. A new traitor moves in with ",
                     pounds(START_MONEY),
-                    " and runs the shop as a traitor from then on. If no shop is closed, they wait until a later round. The town keeps going round after round until you start a new town.")),
+                    " and runs the shop as a traitor from then on. If no closed shop is eligible, they wait until a later round. The town keeps going round after round until you start a new town.")),
             h("span", { style: { display: "none" } }, tick))));
 }
 
