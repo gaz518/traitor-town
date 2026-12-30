@@ -184,9 +184,9 @@ const ENTER_MS = 450;
 const EXIT_MS = 450;
 const BELL_MS = 60000;
 const START_MONEY = 1000;
-const NEW_OWNER_MONEY = 1000;
+const NEW_OWNER_MONEY = 2500;
 const MEAL_PRICE = 25;
-const BUY_THRESHOLD = 1000;
+const BUY_THRESHOLD = 5000;
 const MIN_CLOSED_ROUNDS = 25;
 const SUPPORT_ROUNDS = 2;
 const SUPPORT_THRESHOLD = 300;
@@ -515,7 +515,7 @@ function buyClosedShops(g) {
         return;
     g.purchasedRound = g.round;
     const buyers = g.players
-        .filter((p) => p.traitor && !p.out && p.money > BUY_THRESHOLD)
+        .filter((p) => !p.out && !p.worker && p.money >= BUY_THRESHOLD)
         .sort((a, b) => b.money - a.money || a.id - b.id);
     for (const buyer of buyers) {
         const from = gridPos(buyer.id, g.cols);
@@ -534,8 +534,10 @@ function buyClosedShops(g) {
         if (!target)
             continue;
         buyer.bought.push({ shop: target.id, round: g.round });
+        buyer.money -= NEW_OWNER_MONEY;
         target.out = false;
-        target.traitor = true;
+        target.traitor = buyer.traitor;
+        target.boughtByTraitor = buyer.traitor;
         target.closedRound = 0;
         target.money = NEW_OWNER_MONEY;
         target.visitors = 0;
@@ -676,7 +678,7 @@ function playRound(g, animate) {
     const nextRound = g.round + 1;
     const supportCounts = new Array(n).fill(0);
     const newShops = g.players
-        .filter((p) => p.traitor && !p.out && p.money >= MEAL_PRICE && p.ownerRound > 0 &&
+        .filter((p) => p.traitor && p.boughtByTraitor === true && !p.out && p.money >= MEAL_PRICE && p.ownerRound > 0 &&
         nextRound > p.ownerRound && nextRound - p.ownerRound <= SUPPORT_ROUNDS)
         .sort((a, b) => b.ownerRound - a.ownerRound || a.id - b.id);
     for (const p of people) {
@@ -1934,7 +1936,7 @@ function App() {
                         " (round ",
                         b.round,
                         ")")),
-                    sel.traitor && !sel.out && !sel.worker && sel.money > BUY_THRESHOLD ? h("div", null, "Waiting to buy a shop that has been closed for at least 25 rounds") : null,
+                    !sel.out && !sel.worker && sel.money >= BUY_THRESHOLD ? h("div", null, "Waiting to buy a shop that has been closed for at least 25 rounds") : null,
                     showRoles ? h("div", null, sel.traitor ? "Traitor" : "Faithful") : null)) : (h("p", { style: muted }, "Tap a person or their stall on the map to see money and visitors. Tap a house repeatedly to see its residents."))),
             h("div", { style: panel },
                 h("div", { style: { fontWeight: 600 } }, "Most money"),
@@ -1952,29 +1954,19 @@ function App() {
                     pounds(MEAL_PRICE),
                     " closes their shop and becomes a worker. Workers still live in the houses and receive ",
                     pounds(WAGE),
-                    " each day from another job, which they spend eating out. They don't own a shop and can't buy one. Only traitors who own shops can buy closed shops. A traitor with more than ",
+                    " each day from another job, which they spend eating out. They don't own a shop and can't buy one. Any shop owner, faithful or traitor, with ",
                     pounds(BUY_THRESHOLD),
-                    " in their shop reopens the nearest closed shop that has been closed for at least ",
+                    " or more in their shop reopens the nearest closed shop that has been closed for at least ",
                     MIN_CLOSED_ROUNDS,
-                    " rounds, at no cost. Each traitor can reopen one shop per round. Faithful players never buy shops. A new traitor comes out of a house and walks through the alley to their new shop with ",
+                    " rounds. The buyer gives ",
                     pounds(NEW_OWNER_MONEY),
-                    ", and runs it as a traitor from then on. For that shop's first ",
-                    SUPPORT_ROUNDS,
-                    " dinner rounds, every other traitor with more than ",
-                    pounds(SUPPORT_THRESHOLD),
-                    " eats there to help it get started. If several shops are new, these diners are split between them. If no closed shop is eligible, they wait until a later round. The town keeps going round after round until you start a new town. Most can eat anywhere. A few traitors only eat at other traitors' stalls. After each round's meals are paid, anyone with under ",
-                    pounds(MEAL_PRICE),
-                    " closes their shop and is out of the game. Only traitors can buy closed shops. A traitor with more than ",
-                    pounds(BUY_THRESHOLD),
-                    " in their shop reopens the nearest closed shop that has been closed for at least ",
-                    MIN_CLOSED_ROUNDS,
-                    " rounds, at no cost. Each traitor can reopen one shop per round. Faithful players never buy shops. A new traitor moves in with ",
+                    " to the new shop and keeps the rest. Each shop owner can reopen one shop per round, with the richest buyers choosing first. A new owner comes out of a house and walks through the alley to their new shop with ",
                     pounds(NEW_OWNER_MONEY),
-                    " and runs the shop as a traitor from then on. For that shop's first ",
-                    SUPPORT_ROUNDS,
-                    " dinner rounds, every other traitor with more than ",
+                    ". The new owner is on the same side as the buyer: faithful buyers bring in faithful owners, and traitor buyers bring in traitors. Only when a traitor buys a shop, every other traitor with more than ",
                     pounds(SUPPORT_THRESHOLD),
-                    " eats there to help it get started. If several shops are new, these diners are split between them. If no closed shop is eligible, they wait until a later round. The town keeps going round after round until you start a new town.")),
+                    " eats there for its first ",
+                    SUPPORT_ROUNDS,
+                    " dinner rounds to help it get started. If several traitor shops are new, these diners are split between them. If no closed shop is eligible, buyers wait until a later round. The town keeps going round after round until you start a new town.")),
             h("span", { style: { display: "none" } }, tick))));
 }
 
