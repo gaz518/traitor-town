@@ -183,6 +183,9 @@ const EXIT_MS = 450;
 const BELL_MS = 60000;
 const START_MONEY = 500;
 const MEAL_PRICE = 25;
+const BUY_THRESHOLD = 1000;
+const SHOP_PRICE = 500;
+const SOLD_MS = 3200;
 function pounds(amount) {
     return "£" + String(amount).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
@@ -264,6 +267,10 @@ function makeGame(size, speed, now) {
             delay: 0,
             travel: WALK_MS,
             exitDelay: 0,
+            bought: [],
+            ownerRound: 0,
+            boughtBy: -1,
+            soldAt: -1e9,
         });
     }
     return {
@@ -284,6 +291,8 @@ function makeGame(size, speed, now) {
         bellAnim: -1e9,
         speed,
         lastVisitors: new Array(size).fill(0),
+        shopsReopened: 0,
+        purchasedRound: 0,
     };
 }
 // Lanes -1 and cols - 1 are the matching outer edges of the town.
@@ -311,7 +320,9 @@ function routeBetween(g, from, to) {
     const homeLane = ca.c === 0 ? -1 : ca.c;
     const startLane = { x: laneX(g, homeLane), y: laneY(g, ca.r) };
     const endLane = dest.lane;
-    const points = [{ x: a.hx, y: a.hy }, startLane];
+    const points = a.ownerRound === g.round && a.soldAt !== -1e9
+        ? [{ x: a.x, y: a.y }, { x: a.x, y: laneY(g, ca.r) }, startLane]
+        : [{ x: a.hx, y: a.hy }, startLane];
     if (ca.r === cb.r) {
         points.push(endLane);
     }
@@ -390,23 +401,86 @@ function closeBrokeShops(g, keepDining = false) {
         }
     }
 }
-function endMessage(g) {
-    const traitorsLeft = g.players.some((p) => p.traitor && !p.out);
-    const faithfulLeft = g.players.some((p) => !p.traitor && !p.out);
-    if (!traitorsLeft && !faithfulLeft)
-        return "Game over — everyone is out.";
-    if (!traitorsLeft)
-        return "Game over — all the traitors are out. The faithful win!";
-    if (!faithfulLeft)
-        return "Game over — all the faithful are out. The traitors win!";
-    return null;
+function buyClosedShops(g) {
+    if (g.round === 0 || g.purchasedRound === g.round)
+        return;
+    g.purchasedRound = g.round;
+    const buyers = g.players
+        .filter((p) => !p.out && p.money >= BUY_THRESHOLD)
+        .sort((a, b) => b.money - a.money || a.id - b.id);
+    for (const buyer of buyers) {
+        const from = gridPos(buyer.id, g.cols);
+        let target = null;
+        let nearest = Infinity;
+        for (const shop of g.players) {
+            if (!shop.out)
+                continue;
+            const pos = gridPos(shop.id, g.cols);
+            const distance = Math.abs(from.c - pos.c) + Math.abs(from.r - pos.r);
+            if (distance < nearest) {
+                nearest = distance;
+                target = shop;
+            }
+        }
+        if (!target)
+            continue;
+        buyer.money -= SHOP_PRICE;
+        buyer.bought.push({ shop: target.id, round: g.round });
+        target.out = false;
+        target.closedRound = 0;
+        target.money = START_MONEY;
+        target.visitors = 0;
+        target.meals = 0;
+        target.hungryRounds = 0;
+        target.hungry = false;
+        target.shade = (target.shade + 3) % LIGHTS.length;
+        target.dest = -1;
+        target.slot = 0;
+        target.pending = -1;
+        target.inside = false;
+        target.route = [];
+        target.paidAt = -1e9;
+        target.bought = [];
+        target.ownerRound = g.round;
+        target.boughtBy = buyer.id;
+        target.soldAt = -1;
+        const door = doorway(g, target.id).threshold;
+        target.x = door.x;
+        target.y = door.y;
+        target.sx = door.x;
+        target.sy = door.y;
+        target.tx = door.x;
+        target.ty = door.y;
+        g.shopsReopened++;
+    }
+}
+function saleActive(g, p) {
+    return !p.out && p.ownerRound === g.round && p.soldAt !== -1e9;
+}
+function updateNewOwners(g, now) {
+    for (const p of g.players) {
+        if (!saleActive(g, p))
+            continue;
+        if (p.soldAt === -1)
+            p.soldAt = now;
+        const age = now - p.soldAt;
+        const d = doorway(g, p.id);
+        const homeLane = { x: p.hx, y: d.lane.y };
+        const route = [d.threshold, d.lane, homeLane, { x: p.hx, y: p.hy }];
+        followRoute(p, route, Math.max(0, (age - 2200) / 1000));
+        if (age >= SOLD_MS)
+            p.soldAt = -1e9;
+    }
 }
 function settle(g) {
     flushPayments(g);
     closeBrokeShops(g);
+    buyClosedShops(g);
     for (const p of g.players) {
-        p.x = p.hx;
-        p.y = p.hy;
+        if (!saleActive(g, p)) {
+            p.x = p.hx;
+            p.y = p.hy;
+        }
         p.dest = -1;
         p.inside = false;
         p.route = [];
@@ -416,8 +490,7 @@ function settle(g) {
 function playRound(g, animate) {
     flushPayments(g);
     closeBrokeShops(g);
-    if (endMessage(g))
-        return;
+    buyClosedShops(g);
     const n = g.players.length;
     const arrivals = Array.from({ length: n }, () => []);
     const dest = new Array(n).fill(-1);
@@ -458,8 +531,12 @@ function playRound(g, animate) {
         p.sx = p.x;
         p.sy = p.y;
         p.inside = false;
-        if (d < 0)
+        p.soldAt = -1e9;
+        if (d < 0) {
             p.route = [];
+            p.x = p.hx;
+            p.y = p.hy;
+        }
         const distance = routeLength(p.route);
         p.delay = 100 + Math.random() * 850;
         p.travel = Math.min(WALK_MS - p.delay, 1600 + distance * 8 + Math.random() * 900);
@@ -496,8 +573,8 @@ function updateMotion(g, now) {
             if (p.dest < 0)
                 continue;
             if (el < p.delay) {
-                p.x = p.hx;
-                p.y = p.hy;
+                p.x = p.sx;
+                p.y = p.sy;
             }
             else if (el < p.delay + p.travel) {
                 followRoute(p, p.route, (el - p.delay) / p.travel);
@@ -519,6 +596,7 @@ function updateMotion(g, now) {
             }
             flushPayments(g);
             closeBrokeShops(g, true);
+            buyClosedShops(g);
             g.phase = "eat";
             g.phaseStart = now;
         }
@@ -564,8 +642,6 @@ function updateMotion(g, now) {
 function ring(g, now, animate) {
     if (g.phase !== "idle")
         settle(g);
-    if (endMessage(g))
-        return;
     playRound(g, animate);
     if (animate) {
         g.phase = "walk";
@@ -723,6 +799,12 @@ function shopDoors(g, now) {
             open = doorPulse(el, leave - 250, leave, leave + EXIT_MS, leave + EXIT_MS + 300);
         }
         doors[p.dest] = Math.max(doors[p.dest], open);
+    }
+    for (const p of g.players) {
+        if (saleActive(g, p) && p.soldAt >= 0) {
+            const age = now - p.soldAt;
+            doors[p.id] = Math.max(doors[p.id], doorPulse(age, 0, 180, 1200, 1600));
+        }
     }
     return doors;
 }
@@ -895,6 +977,14 @@ function draw(ctx, g, now, f) {
             drawWindow(ctx, homeOf(p.id, g), p.money, flash, p.id);
         drawDoor(ctx, homeOf(p.id, g), p.out ? 0 : doors[p.id], p.out);
     }
+    for (const p of g.players) {
+        if (!saleActive(g, p))
+            continue;
+        const body = f.reveal ? (p.traitor ? BLACK : LIGHTS[p.shade]) : NEUTRAL;
+        const outline = f.reveal ? (p.traitor ? "#050505" : "#6a5840") : "#5c4e3a";
+        const movingIn = p.soldAt >= 0 && now - p.soldAt > 2200;
+        drawPerson(ctx, p.x, p.y, scale, body, outline, movingIn && Math.floor(now / 140) % 2 === 0, f.reveal && p.traitor);
+    }
     const dining = new Set();
     for (const p of g.players)
         if (p.inside && p.dest >= 0)
@@ -955,6 +1045,45 @@ function draw(ctx, g, now, f) {
                 ctx.fillText("nom", bx + 12.5, by);
             }
         }
+    }
+    for (const p of g.players) {
+        if (!saleActive(g, p))
+            continue;
+        if (p.soldAt === -1)
+            p.soldAt = now;
+        const age = Math.max(0, now - p.soldAt);
+        if (age >= SOLD_MS)
+            continue;
+        const h = homeOf(p.id, g);
+        const t = Math.min(1, age / 220);
+        const w = Math.min(g.W - 4, Math.max(24, Math.round(h.shopW * (0.65 + 0.35 * t))));
+        const height = 23;
+        const x = Math.round(Math.max(2, Math.min(g.W - w - 2, h.stallX - w / 2)));
+        const y = Math.round(h.top + 10 - Math.sin(Math.min(1, age / 450) * Math.PI) * 4);
+        ctx.save();
+        ctx.globalAlpha = age > 2700 ? Math.max(0, (SOLD_MS - age) / 500) : 1;
+        px(ctx, x + 2, y + 2, w, height, "#49351e");
+        px(ctx, x, y, w, height, "#49351e");
+        px(ctx, x + 2, y + 2, w - 4, height - 4, "#ffe16b");
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "#49351e";
+        ctx.font = "bold 10px monospace";
+        if (age < 1500) {
+            ctx.fillText("SOLD!", x + w / 2, y + 11, w - 4);
+        }
+        else {
+            ctx.font = "bold 8px monospace";
+            ctx.fillText("NEW OWNER", x + w / 2, y + 8, w - 4);
+            ctx.font = "bold 7px monospace";
+            ctx.fillText("SOLD!", x + w / 2, y + 16, w - 4);
+        }
+        if (age < 1500) {
+            ctx.fillStyle = "#fff8e8";
+            ctx.fillRect(x - 2 < 0 ? 0 : x - 2, y + 5, 2, 2);
+            ctx.fillRect(Math.min(g.W - 2, x + w), y + 15, 2, 2);
+        }
+        ctx.restore();
     }
 }
 function fmtClock(ms) {
@@ -1218,11 +1347,12 @@ function App() {
             const g = gameRef.current;
             const canvas = canvasRef.current;
             if (g && canvas) {
-                if (!endMessage(g) && now >= g.nextBell) {
+                if (now >= g.nextBell) {
                     ring(g, now, true);
                     playDinnerBellRef.current(false);
                 }
                 updateMotion(g, now);
+                updateNewOwners(g, now);
                 const dpr = Math.min(window.devicePixelRatio || 1, 2);
                 if (canvas.width !== Math.round(g.W * dpr) || canvas.height !== Math.round(g.H * dpr)) {
                     canvas.width = Math.round(g.W * dpr);
@@ -1247,7 +1377,6 @@ function App() {
     const g = gameRef.current;
     const nTraitors = size === "50" ? 3 : 6;
     const countdown = g ? Math.max(0, g.nextBell - performance.now()) : 60000;
-    const ending = g ? endMessage(g) : null;
     const remainingPlayers = g ? g.players.filter((p) => !p.out).length : Number(size);
     const onTap = (e) => {
         const canvas = canvasRef.current;
@@ -1319,7 +1448,7 @@ function App() {
     };
     const ringNow = () => {
         const game = gameRef.current;
-        if (!game || endMessage(game))
+        if (!game)
             return;
         playDinnerBell(true);
         ring(game, performance.now(), true);
@@ -1327,12 +1456,12 @@ function App() {
     };
     const sim10 = () => {
         const game = gameRef.current;
-        if (!game || endMessage(game))
+        if (!game)
             return;
         playDinnerBell(true);
         if (game.phase !== "idle")
             settle(game);
-        for (let i = 0; i < 10 && !endMessage(game); i++)
+        for (let i = 0; i < 10; i++)
             playRound(game, false);
         game.nextBell = performance.now() + BELL_MS / game.speed;
         game.bellAnim = performance.now();
@@ -1412,7 +1541,7 @@ function App() {
     return (h("div", { id: "game-root", ref: rootRef, style: box },
         h("div", { id: "game-header", ref: headerRef, style: { flexShrink: 0, position: "static", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, minHeight: 28 } },
             h("h1", { style: { fontSize: 18, lineHeight: "24px", margin: 0, whiteSpace: "nowrap" } }, "Traitor Town"),
-            h("div", { style: { fontSize: 14, lineHeight: "24px", fontWeight: 600, whiteSpace: "nowrap" } }, ending ? "Game over" : "Dinner time 🍔 " + fmtClock(countdown))),
+            h("div", { style: { fontSize: 14, lineHeight: "24px", fontWeight: 600, whiteSpace: "nowrap" } }, "Dinner time 🍔 " + fmtClock(countdown))),
         h("canvas", { key: "town-canvas", ref: canvasRef, onClick: onTap, style: {
                 position: "static",
                 flexShrink: 0,
@@ -1426,8 +1555,8 @@ function App() {
             } }),
         h("div", { ref: controlsRef, id: "game-controls", style: { marginTop: 6, flexShrink: 0 } },
             h("div", { style: { display: "grid", gridTemplateColumns: "minmax(0, 1.15fr) minmax(0, 1.3fr) minmax(0, .8fr)", gap: 5 }, className: "primary-controls" },
-                h(Button, { label: "Dinner time \uD83C\uDF54", onClick: ringNow, variant: "primary", disabled: !!ending }),
-                h(Button, { label: "Simulate 10 rounds", onClick: sim10, disabled: !!ending }),
+                h(Button, { label: "Dinner time \uD83C\uDF54", onClick: ringNow, variant: "primary" }),
+                h(Button, { label: "Simulate 10 rounds", onClick: sim10 }),
                 h(Button, { label: "New town", onClick: newTown, variant: "quiet" })),
             h("div", { className: "secondary-controls", style: { display: "flex", alignItems: "center", gap: 6, marginTop: 5 } },
                 h("div", { role: "group", "aria-label": "Town size", style: { flex: 1, minWidth: 0 } },
@@ -1448,9 +1577,6 @@ function App() {
                     h(Toggle, { label: "Spectator view", value: spectator, onChange: changeSpectator })),
                 h("button", { type: "button", id: "sound-toggle", "aria-label": "Mute dinner bell", "aria-pressed": soundMuted ? "true" : "false", title: soundMuted ? "Unmute dinner bell" : "Mute dinner bell", onClick: toggleMute, style: { ...panel, marginTop: 0, width: 44, flexShrink: 0, padding: 0, fontSize: 20, color: theme.text.primary, background: theme.bg.base } },
                     h("span", { "aria-hidden": "true" }, soundMuted ? "🔕" : "🔔"))),
-            ending ? (h("div", { role: "status", style: { ...panel, fontWeight: 600, fontSize: 16 } },
-                ending,
-                h("div", { style: { ...muted, fontWeight: 400 } }, "Tap New town to play again."))) : null,
             h("div", { style: { ...muted, marginTop: 10, fontWeight: 600 }, "aria-live": "polite" },
                 "Round ",
                 g ? g.round : 0,
@@ -1460,7 +1586,8 @@ function App() {
                 Number(size),
                 " players still in the game \u00B7 ",
                 Number(size) - remainingPlayers,
-                " shops closed"),
+                " shops closed \u00B7 Shops reopened: ",
+                g ? g.shopsReopened : 0),
             !spectator ? (h("div", { style: panel },
                 h("div", { style: { fontWeight: 600 } }, "Guess the traitors"),
                 h("p", { style: muted },
@@ -1489,6 +1616,20 @@ function App() {
                         "Meals eaten out: ",
                         sel.meals),
                     h("div", null, sel.out ? "Shop closed — out of the game since round " + sel.closedRound : "Shop open — still in the game"),
+                    sel.ownerRound > 0 ? h("div", null,
+                        "New owner of #",
+                        sel.id + 1,
+                        " (round ",
+                        sel.ownerRound,
+                        ") \u2014 bought by #",
+                        sel.boughtBy + 1) : null,
+                    sel.bought.map((b, i) => h("div", { key: i },
+                        "Bought shop #",
+                        b.shop + 1,
+                        " (round ",
+                        b.round,
+                        ")")),
+                    !sel.out && sel.money >= BUY_THRESHOLD ? h("div", null, "Waiting to buy a shop when one closes") : null,
                     showRoles ? h("div", null, sel.traitor ? "Traitor" : "Faithful") : null)) : (h("p", { style: muted }, "Tap a person or their stall on the map to see money and visitors."))),
             h("div", { style: panel },
                 h("div", { style: { fontWeight: 600 } }, "Most money"),
@@ -1504,7 +1645,13 @@ function App() {
                     pounds(MEAL_PRICE),
                     ". Most can eat anywhere. A few traitors only eat at other traitors' stalls. After each round's meals are paid, anyone with under ",
                     pounds(MEAL_PRICE),
-                    " closes their shop and is out of the game.")),
+                    " closes their shop and is out of the game. Anyone with ",
+                    pounds(BUY_THRESHOLD),
+                    " or more then buys the nearest closed shop for ",
+                    pounds(SHOP_PRICE),
+                    ". A new owner moves in with ",
+                    pounds(START_MONEY),
+                    " and takes the same role as the previous owner, faithful or traitor. If no shop is closed, they wait until a later round. The town keeps going round after round until you start a new town.")),
             h("span", { style: { display: "none" } }, tick))));
 }
 
