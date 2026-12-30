@@ -406,7 +406,7 @@ function buyClosedShops(g) {
         return;
     g.purchasedRound = g.round;
     const buyers = g.players
-        .filter((p) => !p.out && p.money >= BUY_THRESHOLD)
+        .filter((p) => p.traitor && !p.out && p.money >= BUY_THRESHOLD)
         .sort((a, b) => b.money - a.money || a.id - b.id);
     for (const buyer of buyers) {
         const from = gridPos(buyer.id, g.cols);
@@ -1629,7 +1629,7 @@ function App() {
                         " (round ",
                         b.round,
                         ")")),
-                    !sel.out && sel.money >= BUY_THRESHOLD ? h("div", null, "Waiting to buy a shop when one closes") : null,
+                    sel.traitor && !sel.out && sel.money >= BUY_THRESHOLD ? h("div", null, "Waiting to buy a shop when one closes") : null,
                     showRoles ? h("div", null, sel.traitor ? "Traitor" : "Faithful") : null)) : (h("p", { style: muted }, "Tap a person or their stall on the map to see money and visitors."))),
             h("div", { style: panel },
                 h("div", { style: { fontWeight: 600 } }, "Most money"),
@@ -1645,11 +1645,13 @@ function App() {
                     pounds(MEAL_PRICE),
                     ". Most can eat anywhere. A few traitors only eat at other traitors' stalls. After each round's meals are paid, anyone with under ",
                     pounds(MEAL_PRICE),
-                    " closes their shop and is out of the game. Anyone with ",
+                    " closes their shop and is out of the game. Only traitors can buy closed shops. A traitor with ",
                     pounds(BUY_THRESHOLD),
-                    " or more then buys the nearest closed shop for ",
+                    " or more buys the nearest closed shop for ",
                     pounds(SHOP_PRICE),
-                    ". A new owner moves in with ",
+                    ", keeping at least ",
+                    pounds(BUY_THRESHOLD - SHOP_PRICE),
+                    " to run their own shop. Faithful players never buy shops. A new owner moves in with ",
                     pounds(START_MONEY),
                     " and takes the same role as the previous owner, faithful or traitor. If no shop is closed, they wait until a later round. The town keeps going round after round until you start a new town.")),
             h("span", { style: { display: "none" } }, tick))));
