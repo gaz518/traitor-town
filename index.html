@@ -181,7 +181,8 @@ const BACK_MS = 6500;
 const ENTER_MS = 450;
 const EXIT_MS = 450;
 const BELL_MS = 60000;
-const START_MONEY = 500;
+const START_MONEY = 1000;
+const NEW_OWNER_MONEY = 500;
 const MEAL_PRICE = 25;
 const BUY_THRESHOLD = 1000;
 const SHOP_PRICE = 500;
@@ -430,7 +431,7 @@ function buyClosedShops(g) {
         target.out = false;
         target.traitor = true;
         target.closedRound = 0;
-        target.money = START_MONEY;
+        target.money = NEW_OWNER_MONEY;
         target.visitors = 0;
         target.meals = 0;
         target.hungryRounds = 0;
@@ -1668,7 +1669,7 @@ function App() {
                     ", keeping at least ",
                     pounds(BUY_THRESHOLD - SHOP_PRICE),
                     " to run their own shop. Faithful players never buy shops. A new traitor moves in with ",
-                    pounds(START_MONEY),
+                    pounds(NEW_OWNER_MONEY),
                     " and runs the shop as a traitor from then on. If no closed shop is eligible, they wait until a later round. The town keeps going round after round until you start a new town.")),
             h("span", { style: { display: "none" } }, tick))));
 }
