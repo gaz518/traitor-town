@@ -186,6 +186,8 @@ const NEW_OWNER_MONEY = 1000;
 const MEAL_PRICE = 25;
 const BUY_THRESHOLD = 1000;
 const MIN_CLOSED_ROUNDS = 25;
+const SUPPORT_ROUNDS = 2;
+const SUPPORT_THRESHOLD = 300;
 const SOLD_MS = 3200;
 function pounds(amount) {
     return "£" + String(amount).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -495,6 +497,12 @@ function playRound(g, animate) {
     const n = g.players.length;
     const arrivals = Array.from({ length: n }, () => []);
     const dest = new Array(n).fill(-1);
+    const nextRound = g.round + 1;
+    const supportCounts = new Array(n).fill(0);
+    const newShops = g.players
+        .filter((p) => p.traitor && !p.out && p.money >= MEAL_PRICE && p.ownerRound > 0 &&
+        nextRound > p.ownerRound && nextRound - p.ownerRound <= SUPPORT_ROUNDS)
+        .sort((a, b) => b.ownerRound - a.ownerRound || a.id - b.id);
     for (const p of g.players) {
         if (p.out || p.money < MEAL_PRICE)
             continue;
@@ -509,7 +517,22 @@ function playRound(g, animate) {
         // If no suitable open shop remains, stay home without spending money.
         if (choices.length === 0)
             continue;
-        const pick = choices[Math.floor(Math.random() * choices.length)];
+        let pick = choices[Math.floor(Math.random() * choices.length)];
+        if (p.traitor && p.money > SUPPORT_THRESHOLD) {
+            let best = -1;
+            // Spread supporting diners evenly across newly opened traitor shops.
+            for (let k = 0; k < newShops.length; k++) {
+                const shop = newShops[(k + nextRound - 1) % newShops.length];
+                if (shop.id === p.id)
+                    continue;
+                if (best < 0 || supportCounts[shop.id] < supportCounts[best])
+                    best = shop.id;
+            }
+            if (best >= 0) {
+                pick = best;
+                supportCounts[best]++;
+            }
+        }
         dest[p.id] = pick;
         arrivals[pick].push(p.id);
     }
@@ -1664,7 +1687,11 @@ function App() {
                     MIN_CLOSED_ROUNDS,
                     " rounds, at no cost. Each traitor can reopen one shop per round. Faithful players never buy shops. A new traitor moves in with ",
                     pounds(NEW_OWNER_MONEY),
-                    " and runs the shop as a traitor from then on. If no closed shop is eligible, they wait until a later round. The town keeps going round after round until you start a new town.")),
+                    " and runs the shop as a traitor from then on. For that shop's first ",
+                    SUPPORT_ROUNDS,
+                    " dinner rounds, every other traitor with more than ",
+                    pounds(SUPPORT_THRESHOLD),
+                    " eats there to help it get started. If several shops are new, these diners are split between them. If no closed shop is eligible, they wait until a later round. The town keeps going round after round until you start a new town.")),
             h("span", { style: { display: "none" } }, tick))));
 }
 
