@@ -512,6 +512,7 @@ function closeBrokeShops(g, keepDining = false) {
         }
     }
 }
+const LAST_STAND_THRESHOLD = 10;
 function checkLastStand(g) {
     if (g.lastStandRound > 0)
         return;
@@ -519,7 +520,7 @@ function checkLastStand(g) {
     for (const p of g.players)
         if (!p.out && !p.traitor)
             faithful++;
-    if (faithful === 1) {
+    if (faithful <= LAST_STAND_THRESHOLD) {
         g.lastStandRound = Math.max(1, g.round);
         g.lastStandBanner = -2;
     }
@@ -1396,15 +1397,17 @@ function drawLastStand(ctx, g, now) {
     const w = g.W - 40;
     const x = Math.round((g.W - w) / 2);
     const y = TOP + 8;
-    px(ctx, x - 2, y - 2, w + 4, 64, "#49351e");
-    px(ctx, x, y, w, 60, "#ffe16b");
+    px(ctx, x - 2, y - 2, w + 4, 84, "#49351e");
+    px(ctx, x, y, w, 80, "#ffe16b");
     ctx.fillStyle = "#3b3025";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.font = "bold 24px monospace";
     ctx.fillText("LAST STAND!", g.W / 2, y + 18, w - 12);
     ctx.font = "bold 20px monospace";
-    ctx.fillText("Faithful stick together", g.W / 2, y + 44, w - 12);
+    ctx.fillText("Faithful stick together", g.W / 2, y + 43, w - 12);
+    ctx.font = "bold 14px monospace";
+    ctx.fillText(LAST_STAND_THRESHOLD + " or fewer faithful shops", g.W / 2, y + 66, w - 12);
     ctx.restore();
 }
 function fmtClock(ms) {
@@ -2014,7 +2017,7 @@ function App() {
                     pounds(SUPPORT_THRESHOLD),
                     " eats there for its first ",
                     SUPPORT_ROUNDS,
-                    " dinner rounds to help it get started. If several traitor shops are new, these diners are split between them. If no closed shop is eligible, buyers wait until a later round. Last Stand: when only one faithful-owned shop remains open, Last Stand begins permanently. From then on, all faithful players, including shop owners and workers, only eat at faithful-owned shops. Newly reopened faithful shops are included. If there is no faithful-owned shop other than their own where someone can eat, they eat at home without spending money. The town keeps going round after round until you start a new town.")),
+                    " dinner rounds to help it get started. If several traitor shops are new, these diners are split between them. If no closed shop is eligible, buyers wait until a later round. Last Stand: when 10 or fewer faithful-owned shops remain open, Last Stand begins permanently. From then on, all faithful players, including shop owners and workers, only eat at faithful-owned shops. Newly reopened faithful shops are included. If there is no faithful-owned shop other than their own where someone can eat, they eat at home without spending money. The town keeps going round after round until you start a new town.")),
             h("span", { style: { display: "none" } }, tick))));
 }
 
