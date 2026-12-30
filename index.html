@@ -1,0 +1,1515 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Traitor Town</title>
+<meta name="description" content="A little pixel town of food stalls and hidden traitors.">
+<meta name="theme-color" content="#f7f1e3">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Traitor Town">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" href="apple-touch-icon.png">
+<style>
+html{color-scheme:light;background:#f7f1e3;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+*{box-sizing:border-box}
+body{margin:0;background:#f7f1e3;color:#2e3329;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)}
+button{font-family:inherit;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible{outline:3px solid #c77b25;outline-offset:2px}
+.btn{min-height:44px;border:1px solid #b9ad91;border-radius:10px;background:#fffaf0;color:#2e3329;padding:9px 14px;font-size:15px;font-weight:600}
+.btn.primary{background:#2f6849;border-color:#2f6849;color:#fff}
+.btn.quiet{background:transparent;border-color:transparent}
+.toggle{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:44px;padding:0;border:0;background:transparent;color:#2e3329;font-size:16px;font-weight:600;text-align:left}
+.switch{display:inline-block;position:relative;width:48px;height:28px;border-radius:20px;background:#a8a28f;transition:background .15s}
+.switch>span{position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:0 1px 2px #0003}
+[aria-checked=true] .switch{background:#2f6849}
+[aria-checked=true] .switch>span{transform:translateX(20px)}
+.segmented{display:flex;gap:4px;padding:4px;background:#eae2ce;border-radius:11px}
+.segmented button{flex:1;min-height:40px;border:0;border-radius:8px;background:transparent;color:#3e4436;font-size:15px}
+.segmented button[aria-pressed=true]{background:#2f6849;color:white;font-weight:600}
+
+#game-controls .btn{width:100%;min-height:38px;padding:5px 3px;font-size:13px;line-height:16px;white-space:nowrap}
+#game-controls .segmented{padding:2px;gap:2px}
+#game-controls .segmented button{min-height:32px;padding:2px;font-size:13px;white-space:nowrap}
+#app #game-details>div[style*="border-radius: 12px"]{background:#fffaf0}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+#app,[data-testid]{scroll-margin-top:0}
+#game-header,#game-controls,#app canvas{position:static;z-index:auto;transform:none}
+#app canvas{scroll-margin-top:env(safe-area-inset-top,0px)}
+html,body{height:100%;overflow:hidden;overscroll-behavior:none;margin:0}
+#app{height:100vh;height:100dvh;overflow:hidden}
+#game-root{height:100vh;height:100dvh}
+
+
+</style>
+</head>
+<body>
+<main id="app"></main>
+<noscript>Please enable JavaScript to play Traitor Town.</noscript>
+<script>
+(function () {
+"use strict";
+const slots = [];
+let cursor = 0, scheduled = false;
+const pendingEffects = [];
+function h(type, props, ...children) { return {type, props: props || {}, children}; }
+function Fragment(props) { return props.children; }
+function useState(initial) {
+ const i = cursor++;
+ if (!slots[i]) {
+   const s = {v: typeof initial === "function" ? initial() : initial};
+   s.set = function(next) {
+     const v = typeof next === "function" ? next(s.v) : next;
+     if (!Object.is(v, s.v)) { s.v = v; schedule(); }
+   };
+   slots[i] = s;
+ }
+ return [slots[i].v, slots[i].set];
+}
+function useRef(current) {
+ const i = cursor++;
+ if (!slots[i]) slots[i] = {current};
+ return slots[i];
+}
+function useEffect(fn, deps) {
+ const i = cursor++;
+ const old = slots[i];
+ if (!old || !deps || deps.length !== old.deps.length || deps.some((d,j)=>!Object.is(d,old.deps[j]))) {
+   const s = {deps, cleanup: old && old.cleanup};
+   slots[i] = s;
+   pendingEffects.push(() => { if (s.cleanup) s.cleanup(); s.cleanup = fn(); });
+ }
+}
+const colors = {
+ kind:"light",
+ bg:{base:"#f7f1e3"},
+ text:{primary:"#2e3329",secondary:"#5b604f"},
+ border:{default:"#d8ceb8",subtle:"#e5dcc9"},
+ fill:{secondary:"#e6efdc"},
+ font:{family:"-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"}
+};
+function useGrokTheme(){return colors;}
+function Button(p) {
+ return h("button",{type:"button",className:"btn"+(p.variant==="primary"?" primary":p.variant==="quiet"?" quiet":""),onClick:p.onClick,disabled:p.disabled},p.label);
+}
+function Toggle(p) {
+ return h("button",{type:"button",role:"switch","aria-checked":p.value?"true":"false",className:"toggle",onClick:()=>p.onChange(!p.value)},
+ h("span",null,p.label),h("span",{className:"switch","aria-hidden":"true"},h("span",null)));
+}
+function Segmented(p) {
+ return h("div",{className:"segmented",role:"group"},p.options.map(o=>
+ h("button",{type:"button",key:o.value,"aria-pressed":p.value===o.value?"true":"false",onClick:()=>p.onChange(o.value)},o.label)));
+}
+function flatten(items,out=[]) {
+ for(const item of items) {
+  if(item===null||item===undefined||typeof item==="boolean") continue;
+  if(Array.isArray(item)) flatten(item,out);
+  else if(typeof item==="object") {
+   if(item.type===Fragment) flatten(item.children,out);
+   else if(typeof item.type==="function") flatten([item.type(Object.assign({},item.props,{children:item.children}))],out);
+   else out.push(item);
+  } else out.push(String(item));
+ }
+ return out;
+}
+function matches(node,v) {
+ if(!node) return false;
+ if(typeof v==="string") return node.nodeType===3;
+ return node.nodeType===1 && node.tagName.toLowerCase()===v.type && node._key===v.props.key;
+}
+const unitless=new Set(["fontWeight","lineHeight","opacity","zIndex","flex","flexGrow","flexShrink"]);
+function update(node,v) {
+ if(typeof v==="string"){if(node.nodeValue!==v)node.nodeValue=v;return node;}
+ if(!node){node=document.createElement(v.type);node._key=v.props.key;}
+ const p=v.props;
+ for(const [k,val] of Object.entries(p)){
+   if(k==="key"||k==="children"||k==="ref")continue;
+   if(k==="style"){
+      for(const [sk,sv] of Object.entries(val||{})){
+       const css=sk.replace(/[A-Z]/g,m=>"-"+m.toLowerCase());
+       const value=typeof sv==="number"&&!unitless.has(sk)?sv+"px":String(sv);
+       if(node.style.getPropertyValue(css)!==value)node.style.setProperty(css,value);
+      }
+   }else if(k==="onClick"){node.onclick=val;}
+   else if(k==="disabled"){node.disabled=!!val;}
+   else if(k==="className"){node.className=val;}
+   else if(val!==undefined&&val!==null){if(node.getAttribute(k)!==String(val))node.setAttribute(k,String(val));}
+   else node.removeAttribute(k);
+ }
+ if(p.ref)p.ref.current=node;
+ patch(node,v.children);
+ return node;
+}
+function patch(parent,children) {
+ const list=flatten(children);
+ // Preserve keyed elements even when conditional content before them changes.
+ let remaining=Array.from(parent.childNodes);
+ const used=new Set();
+ const next=list.map((v,i)=>{
+   let found=null;
+   if(typeof v!=="string"&&v.props.key!==undefined){
+      found=remaining.find(n=>!used.has(n)&&matches(n,v));
+   }else if(matches(remaining[i],v)&&!used.has(remaining[i])){
+      found=remaining[i];
+   }else{
+      found=remaining.find(n=>!used.has(n)&&matches(n,v));
+   }
+   if(found)used.add(found);
+   if(typeof v==="string")return update(found||document.createTextNode(v),v);
+   return update(found||null,v);
+ });
+ for(const n of remaining)if(!used.has(n))parent.removeChild(n);
+ next.forEach((n,i)=>{if(parent.childNodes[i]!==n)parent.insertBefore(n,parent.childNodes[i]||null);});
+}
+function schedule(){
+ if(!scheduled){scheduled=true;Promise.resolve().then(()=>{scheduled=false;render();});}
+}
+function render(){
+ cursor=0;
+ patch(document.getElementById("app"),[App()]);
+ while(pendingEffects.length)pendingEffects.shift()();
+}
+
+"use strict";
+const TOP = 38;
+const WALK_MS = 6500;
+const EAT_MS = 3000;
+const BACK_MS = 6500;
+const ENTER_MS = 450;
+const EXIT_MS = 450;
+const BELL_MS = 60000;
+const START_MONEY = 500;
+const MEAL_PRICE = 25;
+function pounds(amount) {
+    return "£" + String(amount).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+const LIGHTS = ["#f6e7a8", "#f4c7a1", "#cfe6a6", "#b7dcf0", "#f3c3d6", "#ddd0f2", "#f8f1d2", "#c9efd8"];
+const NEUTRAL = "#c9b79c";
+const BLACK = "#141414";
+function laneGap(cols) {
+    return cols === 5 ? 17 : 14;
+}
+function layout(n) {
+    const cols = n === 50 ? 5 : 8;
+    const rows = Math.ceil(n / cols);
+    const cellW = (n === 50 ? 55 : 46) + laneGap(cols);
+    const width = laneGap(cols) + cols * cellW;
+    const cellH = n === 50 ? 66 : 59;
+    return { cols, rows, cellW, cellH, W: width, H: TOP + rows * cellH + 8 };
+}
+function gridPos(i, cols) {
+    const r = Math.floor(i / cols);
+    let c = i % cols;
+    // Align the 100-player town's incomplete bottom row with the right-hand corner.
+    if (cols === 8 && i >= 96)
+        c += 4;
+    return { c, r };
+}
+function homeOf(i, L) {
+    const { c, r } = gridPos(i, L.cols);
+    const gap = laneGap(L.cols);
+    const y0 = TOP + r * L.cellH;
+    const shopW = L.cols === 5 ? 55 : 46;
+    const shopH = L.cols === 5 ? 43 : 39;
+    const left = gap + c * L.cellW;
+    const top = y0 + 3;
+    return {
+        x: c === 0 ? left - gap / 2 : left + shopW + gap / 2,
+        y: y0 + (L.cols === 5 ? 33 : 29),
+        stallX: left + shopW / 2,
+        stallY: top + shopH / 2,
+        left,
+        top,
+        shopW,
+        shopH,
+    };
+}
+function makeGame(size, speed, now) {
+    const L = layout(size);
+    const traitors = size === 50 ? 3 : 6;
+    const cornerIds = size === 50 ? [47, 48, 49] : [93, 94, 95, 97, 98, 99];
+    const traitorSet = new Set(cornerIds);
+    const players = [];
+    for (let i = 0; i < size; i++) {
+        const h = homeOf(i, L);
+        players.push({
+            id: i,
+            traitor: traitorSet.has(i),
+            money: START_MONEY,
+            visitors: 0,
+            meals: 0,
+            hungryRounds: 0,
+            hungry: false,
+            shade: i % LIGHTS.length,
+            hx: h.x,
+            hy: h.y,
+            x: h.x,
+            y: h.y,
+            sx: h.x,
+            sy: h.y,
+            tx: h.x,
+            ty: h.y,
+            dest: -1,
+            slot: 0,
+            pending: -1,
+            pace: 1,
+            paidAt: -1e9,
+            out: false,
+            closedRound: 0,
+            inside: false,
+            route: [],
+            delay: 0,
+            travel: WALK_MS,
+            exitDelay: 0,
+        });
+    }
+    return {
+        size,
+        traitors,
+        players,
+        round: 0,
+        cols: L.cols,
+        rows: L.rows,
+        cellW: L.cellW,
+        cellH: L.cellH,
+        top: TOP,
+        W: L.W,
+        H: L.H,
+        phase: "idle",
+        phaseStart: now,
+        nextBell: now + BELL_MS / speed,
+        bellAnim: -1e9,
+        speed,
+        lastVisitors: new Array(size).fill(0),
+    };
+}
+// Lanes -1 and cols - 1 are the matching outer edges of the town.
+function laneX(g, col) {
+    return laneGap(g.cols) / 2 + (col + 1) * g.cellW;
+}
+function laneY(g, row) {
+    return TOP + (row + 1) * g.cellH - 3;
+}
+function doorway(g, shop) {
+    const h = homeOf(shop, g);
+    const { r } = gridPos(shop, g.cols);
+    const x = Math.round(h.left + h.shopW / 2);
+    return {
+        inside: { x, y: h.top + h.shopH - 2 },
+        threshold: { x, y: h.top + h.shopH + 2 },
+        lane: { x, y: laneY(g, r) },
+    };
+}
+function routeBetween(g, from, to) {
+    const a = g.players[from];
+    const ca = gridPos(from, g.cols);
+    const cb = gridPos(to, g.cols);
+    const dest = doorway(g, to);
+    const homeLane = ca.c === 0 ? -1 : ca.c;
+    const startLane = { x: laneX(g, homeLane), y: laneY(g, ca.r) };
+    const endLane = dest.lane;
+    const points = [{ x: a.hx, y: a.hy }, startLane];
+    if (ca.r === cb.r) {
+        points.push(endLane);
+    }
+    else {
+        // Choose the vertical lane that gives the shortest walk along the footpaths.
+        let best = 0;
+        let bestD = Infinity;
+        for (let col = -1; col < g.cols; col++) {
+            const x = laneX(g, col);
+            const d = Math.abs(startLane.x - x) + Math.abs(x - endLane.x);
+            if (d < bestD) {
+                bestD = d;
+                best = col;
+            }
+        }
+        const x = laneX(g, best);
+        points.push({ x, y: startLane.y }, { x, y: endLane.y }, endLane);
+    }
+    points.push(dest.threshold);
+    return points.filter((p, i) => i === 0 || Math.hypot(p.x - points[i - 1].x, p.y - points[i - 1].y) > 0.01);
+}
+function routeLength(route) {
+    let length = 0;
+    for (let i = 1; i < route.length; i++)
+        length += Math.hypot(route[i].x - route[i - 1].x, route[i].y - route[i - 1].y);
+    return length;
+}
+function followRoute(p, route, progress) {
+    if (!route.length)
+        return;
+    let remaining = routeLength(route) * Math.max(0, Math.min(1, progress));
+    for (let i = 1; i < route.length; i++) {
+        const a = route[i - 1];
+        const b = route[i];
+        const length = Math.hypot(b.x - a.x, b.y - a.y);
+        if (remaining <= length && length > 0) {
+            p.x = lerp(a.x, b.x, remaining / length);
+            p.y = lerp(a.y, b.y, remaining / length);
+            return;
+        }
+        remaining -= length;
+    }
+    const last = route[route.length - 1];
+    p.x = last.x;
+    p.y = last.y;
+}
+// Spectator-only information never affects where the townspeople choose to eat.
+function payForMeal(g, p, now) {
+    if (p.pending < 0)
+        return;
+    const shop = g.players[p.pending];
+    p.money -= MEAL_PRICE;
+    shop.money += MEAL_PRICE;
+    shop.visitors++;
+    p.meals++;
+    shop.paidAt = now;
+    p.pending = -1;
+}
+function flushPayments(g) {
+    for (const p of g.players)
+        payForMeal(g, p, -1e9);
+}
+// Close shops only after every meal in the round has been paid, so all owners
+// get the full round's income before anyone is eliminated.
+function closeBrokeShops(g, keepDining = false) {
+    for (const p of g.players) {
+        if (!p.out && p.money < MEAL_PRICE) {
+            p.out = true;
+            p.closedRound = g.round;
+            if (keepDining && p.inside)
+                continue;
+            p.x = p.hx;
+            p.y = p.hy;
+            p.dest = -1;
+            p.inside = false;
+        }
+    }
+}
+function endMessage(g) {
+    const traitorsLeft = g.players.some((p) => p.traitor && !p.out);
+    const faithfulLeft = g.players.some((p) => !p.traitor && !p.out);
+    if (!traitorsLeft && !faithfulLeft)
+        return "Game over — everyone is out.";
+    if (!traitorsLeft)
+        return "Game over — all the traitors are out. The faithful win!";
+    if (!faithfulLeft)
+        return "Game over — all the faithful are out. The traitors win!";
+    return null;
+}
+function settle(g) {
+    flushPayments(g);
+    closeBrokeShops(g);
+    for (const p of g.players) {
+        p.x = p.hx;
+        p.y = p.hy;
+        p.dest = -1;
+        p.inside = false;
+        p.route = [];
+    }
+    g.phase = "idle";
+}
+function playRound(g, animate) {
+    flushPayments(g);
+    closeBrokeShops(g);
+    if (endMessage(g))
+        return;
+    const n = g.players.length;
+    const arrivals = Array.from({ length: n }, () => []);
+    const dest = new Array(n).fill(-1);
+    for (const p of g.players) {
+        if (p.out || p.money < MEAL_PRICE)
+            continue;
+        const choices = [];
+        for (let s = 0; s < n; s++) {
+            if (s === p.id || g.players[s].out || g.players[s].money < MEAL_PRICE)
+                continue;
+            if (p.traitor && !g.players[s].traitor)
+                continue;
+            choices.push(s);
+        }
+        // If no suitable open shop remains, stay home without spending money.
+        if (choices.length === 0)
+            continue;
+        const pick = choices[Math.floor(Math.random() * choices.length)];
+        dest[p.id] = pick;
+        arrivals[pick].push(p.id);
+    }
+    for (const p of g.players) {
+        const d = dest[p.id];
+        p.dest = d;
+        if (d >= 0) {
+            const slot = arrivals[d].indexOf(p.id);
+            p.slot = slot;
+            const spot = doorway(g, d).threshold;
+            p.tx = spot.x;
+            p.ty = spot.y;
+            p.pending = d;
+            p.route = routeBetween(g, p.id, d);
+        }
+        else {
+            p.tx = p.hx;
+            p.ty = p.hy;
+        }
+        p.sx = p.x;
+        p.sy = p.y;
+        p.inside = false;
+        if (d < 0)
+            p.route = [];
+        const distance = routeLength(p.route);
+        p.delay = 100 + Math.random() * 850;
+        p.travel = Math.min(WALK_MS - p.delay, 1600 + distance * 8 + Math.random() * 900);
+        p.pace = (p.delay + p.travel) / WALK_MS;
+        p.exitDelay = 250 + ((p.id * 7) % 9) * 85 + Math.random() * 100;
+    }
+    g.lastVisitors = arrivals.map((a) => a.length);
+    g.round++;
+    if (!animate)
+        settle(g);
+}
+function lerp(a, b, t) {
+    return a + (b - a) * t;
+}
+function ease(t) {
+    return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
+function enterShop(g, p, now) {
+    if (p.dest < 0)
+        return;
+    const d = doorway(g, p.dest).inside;
+    p.x = d.x;
+    p.y = d.y;
+    p.inside = true;
+    payForMeal(g, p, now);
+}
+function updateMotion(g, now) {
+    if (g.phase === "idle")
+        return;
+    const sp = g.speed;
+    const el = (now - g.phaseStart) * sp;
+    if (g.phase === "walk") {
+        for (const p of g.players) {
+            if (p.dest < 0)
+                continue;
+            if (el < p.delay) {
+                p.x = p.hx;
+                p.y = p.hy;
+            }
+            else if (el < p.delay + p.travel) {
+                followRoute(p, p.route, (el - p.delay) / p.travel);
+            }
+            else if (el < p.delay + p.travel + ENTER_MS) {
+                const d = doorway(g, p.dest);
+                const e = (el - p.delay - p.travel) / ENTER_MS;
+                p.x = lerp(d.threshold.x, d.inside.x, e);
+                p.y = lerp(d.threshold.y, d.inside.y, e);
+            }
+            else if (!p.inside) {
+                enterShop(g, p, now);
+            }
+        }
+        if (el >= WALK_MS + ENTER_MS) {
+            for (const p of g.players) {
+                if (p.dest >= 0 && !p.inside)
+                    enterShop(g, p, now);
+            }
+            flushPayments(g);
+            closeBrokeShops(g, true);
+            g.phase = "eat";
+            g.phaseStart = now;
+        }
+    }
+    else if (g.phase === "eat") {
+        if (el >= EAT_MS) {
+            for (const p of g.players) {
+                if (p.dest < 0)
+                    continue;
+                p.route = p.route.slice().reverse();
+            }
+            g.phase = "back";
+            g.phaseStart = now;
+        }
+    }
+    else if (g.phase === "back") {
+        let finished = true;
+        for (const p of g.players) {
+            if (p.dest < 0)
+                continue;
+            const d = doorway(g, p.dest);
+            const end = p.exitDelay + EXIT_MS + p.travel;
+            if (el < end)
+                finished = false;
+            if (el < p.exitDelay) {
+                p.inside = true;
+            }
+            else if (el < p.exitDelay + EXIT_MS) {
+                const e = (el - p.exitDelay) / EXIT_MS;
+                p.inside = false;
+                p.x = lerp(d.inside.x, d.threshold.x, e);
+                p.y = lerp(d.inside.y, d.threshold.y, e);
+            }
+            else {
+                p.inside = false;
+                followRoute(p, p.route, (el - p.exitDelay - EXIT_MS) / p.travel);
+            }
+        }
+        if (finished)
+            settle(g);
+    }
+}
+function ring(g, now, animate) {
+    if (g.phase !== "idle")
+        settle(g);
+    if (endMessage(g))
+        return;
+    playRound(g, animate);
+    if (animate) {
+        g.phase = "walk";
+        g.phaseStart = now;
+    }
+    g.bellAnim = now;
+    g.nextBell = now + BELL_MS / g.speed;
+}
+function px(ctx, x, y, w, h, c) {
+    ctx.fillStyle = c;
+    ctx.fillRect(Math.round(x), Math.round(y), w, h);
+}
+function drawPerson(ctx, x, y, s, body, outline, step, traitorEyes) {
+    const ox = Math.round(x - 2.5 * s);
+    const oy = Math.round(y - 7 * s);
+    px(ctx, ox + s, oy, 3 * s, s, outline);
+    px(ctx, ox, oy + s, 5 * s, 3 * s, outline);
+    px(ctx, ox + s, oy + 4 * s, 3 * s, s, outline);
+    px(ctx, ox + s, oy + s, 3 * s, 2 * s, body);
+    px(ctx, ox + s, oy + 3 * s, 3 * s, s, body);
+    const eye = traitorEyes ? "#f2f2f2" : "#2a2118";
+    px(ctx, ox + s, oy + s, s, s, eye);
+    px(ctx, ox + 3 * s, oy + s, s, s, eye);
+    if (step) {
+        px(ctx, ox + s, oy + 5 * s, s, 2 * s, outline);
+        px(ctx, ox + 3 * s, oy + 5 * s, s, s, outline);
+    }
+    else {
+        px(ctx, ox + s, oy + 5 * s, s, s, outline);
+        px(ctx, ox + 3 * s, oy + 5 * s, s, 2 * s, outline);
+    }
+}
+function drawWindow(ctx, h, money, flash, id) {
+    const inset = money !== null ? 2 : 4;
+    const x = Math.round(h.left + inset);
+    const y = Math.round(h.top + 12);
+    const w = h.shopW - inset * 2;
+    const height = (h.shopW > 50 ? 37 : 33) - 20;
+    px(ctx, x - 1, y - 1, w + 2, height + 2, "#5a3820");
+    if (money !== null) {
+        px(ctx, x, y, w, height, flash ? "#ffe16b" : "#fff6d8");
+        const text = pounds(money);
+        const available = w - 2;
+        let fontSize = h.shopW > 50 ? 12 : 11;
+        ctx.font = "bold " + fontSize + "px sans-serif";
+        const measured = ctx.measureText(text).width;
+        if (measured > available) {
+            fontSize = Math.min(fontSize, Math.floor(fontSize * available / measured * 10) / 10);
+            ctx.font = "bold " + fontSize + "px sans-serif";
+        }
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "#2c2416";
+        ctx.fillText(text, x + w / 2, y + height / 2 + 0.5, available);
+        ctx.textBaseline = "alphabetic";
+    }
+    else {
+        px(ctx, x, y, w, height, "#e8d6ab");
+        const foods = ["#d98b32", "#b94c39", "#6d9b42", "#c98545"];
+        for (let k = 0; k < 3; k++) {
+            const fx = x + 4 + k * ((w - 8) / 3);
+            px(ctx, fx, y + height - 5, 6, 3, "#fff6df");
+            px(ctx, fx + 1, y + height - 8, 4, 3, foods[(id + k) % foods.length]);
+        }
+        px(ctx, x, y + height - 2, w, 2, "#a56b3c");
+    }
+}
+const CLOSED_PIXELS = {
+    C: ["011", "100", "100", "100", "011"],
+    L: ["100", "100", "100", "100", "111"],
+    O: ["111", "101", "101", "101", "111"],
+    S: ["011", "100", "010", "001", "110"],
+    E: ["111", "100", "110", "100", "111"],
+    D: ["110", "101", "101", "101", "110"],
+};
+function drawClosedSign(ctx, h) {
+    const x = Math.round(h.left + 1);
+    const y = Math.round(h.top + 12);
+    const w = h.shopW - 2;
+    const height = (h.shopW > 50 ? 37 : 33) - 16;
+    px(ctx, x + 5, y - 3, 2, 4, "#444444");
+    px(ctx, x + w - 7, y - 3, 2, 4, "#444444");
+    px(ctx, x + 1, y, w - 2, height, "#3d3d3d");
+    px(ctx, x, y + 1, w, height - 2, "#3d3d3d");
+    px(ctx, x + 2, y + 2, w - 4, height - 4, "#f3efe5");
+    const unit = h.shopW > 45 ? 1.7 : 1.45;
+    const startX = x + (w - 23 * unit) / 2;
+    const startY = y + (height - 5 * unit) / 2;
+    ctx.fillStyle = "#9b3028";
+    "CLOSED".split("").forEach((letter, i) => {
+        CLOSED_PIXELS[letter].forEach((bits, r) => {
+            bits.split("").forEach((bit, col) => {
+                if (bit === "1")
+                    ctx.fillRect(startX + (i * 4 + col) * unit, startY + r * unit, unit + 0.05, unit + 0.05);
+            });
+        });
+    });
+}
+function drawStall(ctx, h, stripe, id, money, flash, closed) {
+    const x = Math.round(h.left);
+    const y = Math.round(h.top);
+    const w = h.shopW;
+    const height = h.shopH;
+    px(ctx, x + 2, y + height, w, 2, "rgba(40,35,20,0.18)");
+    px(ctx, x + 2, y + 8, w - 4, height - 8, (closed ? "#555555" : "#6b4226"));
+    px(ctx, x + 4, y + 10, w - 8, height - 12, (closed ? "#888888" : "#b47d4d"));
+    const stripes = 7;
+    for (let i = 0; i < stripes; i++) {
+        const a = Math.round(x + (i * w) / stripes);
+        const b = Math.round(x + ((i + 1) * w) / stripes);
+        const colour = closed ? (i % 2 === 0 ? "#777777" : "#c8c8c8") : i % 2 === 0 ? stripe : (closed ? "#c8c8c8" : "#f4efe4");
+        px(ctx, a, y + 1, b - a, 9, colour);
+        px(ctx, a + 1, y + 10, b - a - 2, 1, colour);
+    }
+    px(ctx, x + 1, y, w - 2, 1, (closed ? "#505050" : "#5a3820"));
+    const upperHeight = w > 50 ? 37 : 33;
+    px(ctx, x, y + upperHeight - 7, w, 3, (closed ? "#aaa9a5" : "#e0b982"));
+    px(ctx, x + 1, y + upperHeight - 4, w - 2, 4, (closed ? "#666666" : "#7d4f2d"));
+    const label = String(id + 1);
+    const lw = label.length * 5 + 5;
+    px(ctx, x + 3, y + 1, lw, 9, "#fff6df");
+    ctx.font = "bold 8px monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#2c2416";
+    ctx.fillText(label, x + 3 + lw / 2, y + 5.8, lw - 2);
+    ctx.textBaseline = "alphabetic";
+    if (closed)
+        drawClosedSign(ctx, h);
+    else
+        drawWindow(ctx, h, money, flash, id);
+}
+function doorPulse(t, start, full, closing, end) {
+    if (t <= start || t >= end)
+        return 0;
+    if (t < full)
+        return ease((t - start) / (full - start));
+    if (t <= closing)
+        return 1;
+    return 1 - ease((t - closing) / (end - closing));
+}
+function shopDoors(g, now) {
+    const doors = new Array(g.players.length).fill(0);
+    const el = (now - g.phaseStart) * g.speed;
+    for (const p of g.players) {
+        if (p.dest < 0 || g.players[p.dest].out)
+            continue;
+        let open = 0;
+        if (g.phase === "walk") {
+            const arrive = p.delay + p.travel;
+            open = doorPulse(el, arrive - 300, arrive, arrive + ENTER_MS, arrive + ENTER_MS + 300);
+        }
+        else if (g.phase === "back") {
+            const leave = p.exitDelay;
+            open = doorPulse(el, leave - 250, leave, leave + EXIT_MS, leave + EXIT_MS + 300);
+        }
+        doors[p.dest] = Math.max(doors[p.dest], open);
+    }
+    return doors;
+}
+function drawDoor(ctx, h, open, closed) {
+    const w = h.shopW > 50 ? 12 : 10;
+    const height = h.shopH - 30;
+    const x = Math.round(h.left + h.shopW / 2 - w / 2);
+    const y = Math.round(h.top + h.shopH - height);
+    px(ctx, x - 1, y - 1, w + 2, height + 1, closed ? "#444443" : "#50331f");
+    px(ctx, x, y, w, height, "#38291f");
+    const panelW = closed ? w : Math.max(2, Math.round(w * (1 - 0.82 * open)));
+    px(ctx, x, y, panelW, height, closed ? "#777773" : "#8e5b32");
+    if (panelW >= 5) {
+        px(ctx, x + 1, y + 1, panelW - 2, 1, closed ? "#999994" : "#bb8149");
+        px(ctx, x + Math.floor(panelW / 2), y + 1, 1, height - 1, closed ? "#646460" : "#754722");
+    }
+    px(ctx, x + panelW - 2, y + Math.floor(height / 2), 1, 2, closed ? "#b5b5af" : "#ffdf82");
+    px(ctx, x - 2, y + height, w + 4, 1, closed ? "#777770" : "#e4cba0");
+}
+function drawBell(ctx, cx, cy, swing) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(swing);
+    px(ctx, -2, -2, 4, 3, "#8a6a12");
+    px(ctx, -7, 1, 14, 8, "#e2b43a");
+    px(ctx, -9, 9, 18, 3, "#c4922a");
+    px(ctx, -2, 12, 4, 3, "#6b4e10");
+    px(ctx, -5, 2, 3, 5, "#f6dc7a");
+    ctx.restore();
+    px(ctx, cx - 10, cy - 6, 20, 3, "#5c4632");
+}
+function draw(ctx, g, now, f) {
+    const grass = f.dark ? "#3d5a38" : "#7fae62";
+    const grass2 = f.dark ? "#456442" : "#8fbb70";
+    const path = f.dark ? "#6d5a40" : "#d9c49a";
+    ctx.fillStyle = grass;
+    ctx.fillRect(0, 0, g.W, g.H);
+    for (let r = 0; r < g.rows; r++) {
+        for (let c = 0; c < g.cols; c++) {
+            if ((r + c) % 2 === 0) {
+                ctx.fillStyle = grass2;
+                const x = c === 0 ? 0 : laneX(g, c - 1);
+                const right = c === g.cols - 1 ? g.W : laneX(g, c);
+                ctx.fillRect(x, TOP + r * g.cellH, right - x, g.cellH);
+            }
+        }
+    }
+    ctx.fillStyle = f.dark ? "#2c4630" : "#6f9d56";
+    ctx.fillRect(0, 0, g.W, TOP - 6);
+    // Connected pixel footpaths run around every shop, including both outer edges.
+    const halfPath = g.size === 50 ? 4.5 : 4;
+    const firstLane = laneX(g, -1);
+    const lastLane = laneX(g, g.cols - 1);
+    ctx.fillStyle = path;
+    for (let r = 0; r < g.rows; r++) {
+        const y = Math.round(laneY(g, r));
+        ctx.fillRect(firstLane - halfPath, y - 2, lastLane - firstLane + halfPath * 2, 5);
+    }
+    for (let col = -1; col < g.cols; col++) {
+        const x = laneX(g, col);
+        const y0 = TOP + 10;
+        const y1 = Math.round(laneY(g, g.rows - 1));
+        ctx.fillRect(x - halfPath, y0, halfPath * 2, y1 - y0 + 3);
+    }
+    for (let i = 0; i < g.players.length; i++) {
+        const h = homeOf(i, g);
+        if (g.players[i].out)
+            continue;
+        const d = doorway(g, i);
+        ctx.fillRect(d.threshold.x - 2, h.top + h.shopH, 5, Math.round(d.lane.y - h.top - h.shopH));
+    }
+    ctx.fillStyle = f.dark ? "#806c4f" : "#bfa77e";
+    for (let r = 0; r < g.rows; r++) {
+        const y = Math.round(laneY(g, r));
+        for (let x = Math.ceil(firstLane); x + 2 <= lastLane; x += 19) {
+            const mark = x + (r % 2) * 5;
+            if (mark + 2 <= lastLane)
+                ctx.fillRect(mark, y, 2, 1);
+        }
+    }
+    for (let col = -1; col < g.cols; col++) {
+        const x = laneX(g, col);
+        for (let y = TOP + 15; y < laneY(g, g.rows - 1); y += 17)
+            ctx.fillRect(Math.floor(x), y, 1, 2);
+    }
+    const doors = shopDoors(g, now);
+    const bellAge = (now - g.bellAnim) * g.speed;
+    const ringing = bellAge >= 0 && bellAge < 1800;
+    const swing = ringing ? Math.sin(bellAge / 70) * 0.45 : 0;
+    drawBell(ctx, g.W / 2, 12, swing);
+    if (ringing) {
+        ctx.save();
+        ctx.font = "bold 13px monospace";
+        const text = "DINNER TIME! 🍔";
+        const x = g.W / 2 + 20;
+        const width = Math.min(g.W - x - 4, ctx.measureText(text).width + 12);
+        ctx.fillStyle = "#fff4c2";
+        ctx.fillRect(Math.round(x), 4, Math.round(width), 25);
+        ctx.fillStyle = "#3b3025";
+        ctx.textAlign = "center";
+        ctx.fillText(text, x + width / 2, 21, width - 10);
+        ctx.restore();
+    }
+    const scale = g.size === 50 ? 2 : 1.5;
+    const stripes = ["#c44536", "#d4782a", "#3d7ea6", "#b5446e", "#3e8f62"];
+    for (let i = 0; i < g.players.length; i++) {
+        const h = homeOf(i, g);
+        const p = g.players[i];
+        const flash = now - p.paidAt >= 0 && now - p.paidAt < 900;
+        drawStall(ctx, h, stripes[i % stripes.length], i, f.spectator ? p.money : null, flash, p.out);
+        drawDoor(ctx, h, p.out ? 0 : doors[i], p.out);
+    }
+    const moving = g.phase === "walk" || g.phase === "back";
+    const order = g.players.map((p, i) => i).sort((a, b) => g.players[a].y - g.players[b].y);
+    for (const i of order) {
+        const p = g.players[i];
+        if (p.inside)
+            continue;
+        let body = NEUTRAL;
+        let outline = "#5c4e3a";
+        let traitorEyes = false;
+        if (f.reveal) {
+            if (p.traitor) {
+                body = BLACK;
+                outline = "#050505";
+                traitorEyes = true;
+            }
+            else {
+                body = LIGHTS[p.shade];
+                outline = "#6a5840";
+            }
+        }
+        if (p.out) {
+            body = f.reveal && p.traitor ? "#505050" : "#aaa9a5";
+            outline = "#686864";
+            traitorEyes = false;
+        }
+        const el = (now - g.phaseStart) * g.speed;
+        const walking = p.dest >= 0 && ((g.phase === "walk" && el >= p.delay && el < p.delay + p.travel + ENTER_MS) ||
+            (g.phase === "back" && el >= p.exitDelay));
+        const step = moving && walking && Math.floor((now * g.speed) / 140) % 2 === 0;
+        if (f.suspects.includes(i)) {
+            ctx.strokeStyle = "#e23b3b";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(Math.round(p.x - 7), Math.round(p.y - 16), 14, 20);
+        }
+        if (f.selected === i) {
+            ctx.strokeStyle = "#ffe566";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(Math.round(p.x - 9), Math.round(p.y - 18), 18, 24);
+        }
+        drawPerson(ctx, p.x, p.y, scale, body, outline, step, traitorEyes);
+        if (p.out) {
+            ctx.strokeStyle = "#555550";
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(p.x - 2, p.y - 7 * scale - 6);
+            ctx.lineTo(p.x + 2, p.y - 7 * scale - 2);
+            ctx.moveTo(p.x + 2, p.y - 7 * scale - 6);
+            ctx.lineTo(p.x - 2, p.y - 7 * scale - 2);
+            ctx.stroke();
+        }
+    }
+    // Keep spectator money and public closed signs readable while people walk past.
+    for (const p of g.players) {
+        const flash = now - p.paidAt >= 0 && now - p.paidAt < 900;
+        if (p.out)
+            drawClosedSign(ctx, homeOf(p.id, g));
+        else if (f.spectator)
+            drawWindow(ctx, homeOf(p.id, g), p.money, flash, p.id);
+        drawDoor(ctx, homeOf(p.id, g), p.out ? 0 : doors[p.id], p.out);
+    }
+    const dining = new Set();
+    for (const p of g.players)
+        if (p.inside && p.dest >= 0)
+            dining.add(p.dest);
+    for (const p of g.players) {
+        const h = homeOf(p.id, g);
+        const paidAge = (now - p.paidAt) * g.speed;
+        const showPay = paidAge >= 0 && paidAge < 1100 && g.phase !== "idle";
+        if (p.out && !showPay)
+            continue;
+        if (showPay) {
+            const t = paidAge / 1100;
+            const x = Math.max(17, Math.min(g.W - 17, h.stallX));
+            const y = Math.max(7, h.top + 3 - t * 7);
+            ctx.save();
+            ctx.globalAlpha = t > 0.65 ? 1 - (t - 0.65) / 0.35 : 1;
+            px(ctx, x - 16, y - 5, 32, 10, "#fff4c2");
+            px(ctx, x - 14, y - 3, 5, 6, "#dca928");
+            px(ctx, x - 13, y - 2, 2, 3, "#fff0a0");
+            ctx.font = "bold 8px monospace";
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            ctx.fillStyle = "#49351e";
+            ctx.fillText("£" + MEAL_PRICE, x - 7, y);
+            ctx.restore();
+        }
+        else if (dining.has(p.id) && !p.out) {
+            const clock = (g.phase === "eat" || g.phase === "walk" || g.phase === "back")
+                ? now * g.speed + p.id * 137
+                : 0;
+            const cycle = (clock % 1400) / 1400;
+            const x = Math.round(h.left + h.shopW - 9);
+            const y = Math.round(h.top + 1 - cycle * 7);
+            ctx.save();
+            ctx.globalAlpha = cycle < 0.75 ? 0.9 : (1 - cycle) * 3.6;
+            ctx.fillStyle = "#fff8e8";
+            ctx.fillRect(x, y - 2, 2, 3);
+            ctx.fillRect(x + 1, y - 5, 2, 3);
+            ctx.fillRect(x + 4, y, 2, 3);
+            ctx.fillRect(x + 5, y - 3, 2, 3);
+            ctx.restore();
+            const showBurger = Math.floor((clock + p.id * 91) / 1200) % 2 === 1;
+            const bx = Math.round(h.left + h.shopW * 0.43);
+            const by = Math.max(5, Math.round(h.top - 1 - Math.sin(cycle * Math.PI) * 2));
+            px(ctx, bx, by - 5, 25, 10, "#fff8e8");
+            px(ctx, bx + 4, by + 5, 3, 2, "#fff8e8");
+            if (showBurger) {
+                px(ctx, bx + 8, by - 3, 9, 2, "#d99136");
+                px(ctx, bx + 7, by - 1, 11, 2, "#6e9d3e");
+                px(ctx, bx + 8, by + 1, 9, 1, "#79502d");
+                px(ctx, bx + 8, by + 2, 9, 2, "#d99136");
+            }
+            else {
+                ctx.font = "bold 8px monospace";
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillStyle = "#49351e";
+                ctx.fillText("nom", bx + 12.5, by);
+            }
+        }
+    }
+}
+function fmtClock(ms) {
+    const s = Math.max(0, Math.ceil(ms / 1000));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return m + ":" + String(r).padStart(2, "0");
+}
+function App() {
+    const theme = useGrokTheme();
+    const canvasRef = useRef(null);
+    const gameRef = useRef(null);
+    const rootRef = useRef(null);
+    const headerRef = useRef(null);
+    const controlsRef = useRef(null);
+    const [available, setAvailable] = useState(null);
+    const [browserSpace, setBrowserSpace] = useState(() => {
+        if (typeof window === "undefined")
+            return false;
+        const standalone = window.navigator.standalone === true ||
+            window.matchMedia("(display-mode: standalone)").matches ||
+            window.matchMedia("(display-mode: fullscreen)").matches;
+        return !standalone;
+    });
+    useEffect(() => {
+        const media = window.matchMedia("(display-mode: standalone)");
+        const update = () => {
+            const standalone = window.navigator.standalone === true ||
+                media.matches || window.matchMedia("(display-mode: fullscreen)").matches;
+            setBrowserSpace(!standalone);
+            window.dispatchEvent(new Event("resize"));
+        };
+        update();
+        media.addEventListener("change", update);
+        window.addEventListener("pageshow", update);
+        return () => {
+            media.removeEventListener("change", update);
+            window.removeEventListener("pageshow", update);
+        };
+    }, []);
+    const flagsRef = useRef({ spectator: false, reveal: false, selected: null, suspects: [], dark: theme.kind === "dark" });
+    const [size, setSize] = useState("50");
+    const [speed, setSpeed] = useState("1");
+    const [spectator, setSpectator] = useState(false);
+    const [reveal, setReveal] = useState(false);
+    const [selected, setSelected] = useState(null);
+    const [suspects, setSuspects] = useState([]);
+    const [accused, setAccused] = useState(false);
+    const [score, setScore] = useState(null);
+    const [tick, setTick] = useState(0);
+    const speedRef = useRef(1);
+    const [soundMuted, setSoundMuted] = useState(() => {
+        try {
+            return window.localStorage.getItem("traitor-town-muted") === "true";
+        }
+        catch {
+            return false;
+        }
+    });
+    const mutedRef = useRef(soundMuted);
+    const audioRef = useRef(null);
+    const bellGainRef = useRef(null);
+    const unlockAudioRef = useRef(() => null);
+    useEffect(() => {
+        let unlocked = false;
+        const unlock = () => {
+            try {
+                const audioWindow = window;
+                const Audio = window.AudioContext || audioWindow.webkitAudioContext;
+                if (!Audio)
+                    return null;
+                let ctx = audioRef.current;
+                if (!ctx || ctx.state === "closed") {
+                    ctx = new Audio();
+                    audioRef.current = ctx;
+                    const master = ctx.createGain();
+                    master.gain.value = mutedRef.current ? 0 : 0.8;
+                    master.connect(ctx.destination);
+                    bellGainRef.current = master;
+                    unlocked = false;
+                }
+                if (ctx.state !== "running")
+                    void ctx.resume().catch(() => { });
+                if (!unlocked) {
+                    const silent = ctx.createBufferSource();
+                    silent.buffer = ctx.createBuffer(1, 1, 22050);
+                    silent.connect(ctx.destination);
+                    silent.start(0);
+                    unlocked = true;
+                }
+                return ctx;
+            }
+            catch {
+                return audioRef.current;
+            }
+        };
+        unlockAudioRef.current = unlock;
+        const onGesture = () => {
+            unlock();
+        };
+        const events = ["pointerup", "touchend", "click", "keydown"];
+        for (const event of events)
+            document.addEventListener(event, onGesture, true);
+        return () => {
+            for (const event of events)
+                document.removeEventListener(event, onGesture, true);
+            unlockAudioRef.current = () => null;
+            const ctx = audioRef.current;
+            audioRef.current = null;
+            bellGainRef.current = null;
+            if (ctx && ctx.state !== "closed")
+                void ctx.close().catch(() => { });
+        };
+    }, []);
+    const playDinnerBell = (fromUser) => {
+        if (mutedRef.current)
+            return;
+        const ctx = fromUser ? unlockAudioRef.current() : audioRef.current;
+        const master = bellGainRef.current;
+        if (!ctx || !master || ctx.state === "closed")
+            return;
+        const requested = performance.now();
+        const play = () => {
+            if (mutedRef.current || audioRef.current !== ctx || ctx.state !== "running")
+                return;
+            if (performance.now() - requested > 1500)
+                return;
+            try {
+                const start = ctx.currentTime + 0.015;
+                const notes = [1046.5, 1318.5];
+                const partials = [
+                    { ratio: 1, volume: 0.2, decay: 1.25 },
+                    { ratio: 2, volume: 0.09, decay: 0.85 },
+                    { ratio: 2.76, volume: 0.065, decay: 0.6 },
+                    { ratio: 4.07, volume: 0.025, decay: 0.35 },
+                ];
+                notes.forEach((note, i) => {
+                    const t = start + i * 0.27;
+                    for (const part of partials) {
+                        const osc = ctx.createOscillator();
+                        const gain = ctx.createGain();
+                        osc.type = "sine";
+                        osc.frequency.setValueAtTime(note * part.ratio, t);
+                        gain.gain.setValueAtTime(0.0001, t);
+                        gain.gain.exponentialRampToValueAtTime(part.volume, t + 0.006);
+                        gain.gain.exponentialRampToValueAtTime(0.0001, t + part.decay);
+                        osc.connect(gain);
+                        gain.connect(master);
+                        osc.start(t);
+                        osc.stop(t + part.decay + 0.02);
+                        osc.onended = () => {
+                            osc.disconnect();
+                            gain.disconnect();
+                        };
+                    }
+                });
+            }
+            catch {
+                // The game remains playable if audio is unavailable.
+            }
+        };
+        if (ctx.state === "running")
+            play();
+        else if (fromUser || ctx.state === "suspended") {
+            if (fromUser)
+                void ctx.resume().then(play).catch(() => { });
+        }
+    };
+    const toggleMute = () => {
+        const next = !mutedRef.current;
+        mutedRef.current = next;
+        setSoundMuted(next);
+        const ctx = unlockAudioRef.current();
+        const master = bellGainRef.current;
+        if (ctx && master) {
+            master.gain.cancelScheduledValues(ctx.currentTime);
+            master.gain.setValueAtTime(next ? 0 : 0.8, ctx.currentTime);
+        }
+        try {
+            window.localStorage.setItem("traitor-town-muted", String(next));
+        }
+        catch {
+            // Keep the preference for this session if storage is unavailable.
+        }
+    };
+    useEffect(() => {
+        const updateFit = () => {
+            const root = rootRef.current;
+            const header = headerRef.current;
+            const controls = controlsRef.current;
+            if (!root || !header || !controls)
+                return;
+            const rs = window.getComputedStyle(root);
+            const padTop = parseFloat(rs.paddingTop) || 0;
+            const padBottom = parseFloat(rs.paddingBottom) || 0;
+            const side = (parseFloat(rs.paddingLeft) || 0) + (parseFloat(rs.paddingRight) || 0);
+            const rootH = root.getBoundingClientRect().height;
+            const viewportH = window.visualViewport && window.visualViewport.scale === 1
+                ? Math.min(window.innerHeight, window.visualViewport.height)
+                : window.innerHeight;
+            const top = Math.max(0, root.getBoundingClientRect().top);
+            const detailsH = viewportH < 700 ? 88 : 112;
+            const w = Math.max(120, root.clientWidth - side);
+            const h = Math.max(120, Math.floor(Math.min(rootH, viewportH - top) - padTop - padBottom - header.getBoundingClientRect().height - controls.getBoundingClientRect().height - 6 - 6 - detailsH));
+            setAvailable((prev) => prev && prev.w === w && prev.h === h ? prev : { w, h });
+        };
+        updateFit();
+        window.addEventListener("resize", updateFit);
+        window.addEventListener("orientationchange", updateFit);
+        window.addEventListener("pageshow", updateFit);
+        window.visualViewport?.addEventListener("resize", updateFit);
+        const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateFit) : null;
+        if (observer) {
+            if (rootRef.current)
+                observer.observe(rootRef.current);
+            if (controlsRef.current)
+                observer.observe(controlsRef.current);
+            if (headerRef.current)
+                observer.observe(headerRef.current);
+        }
+        return () => {
+            window.removeEventListener("resize", updateFit);
+            window.removeEventListener("orientationchange", updateFit);
+            window.removeEventListener("pageshow", updateFit);
+            window.visualViewport?.removeEventListener("resize", updateFit);
+            observer?.disconnect();
+        };
+    }, []);
+    const showRoles = spectator || reveal;
+    flagsRef.current = { spectator, reveal: showRoles, selected, suspects: spectator ? [] : suspects, dark: theme.kind === "dark" };
+    useEffect(() => {
+        const now = performance.now();
+        gameRef.current = makeGame(Number(size), speedRef.current, now);
+        setSelected(null);
+        setSuspects([]);
+        setAccused(false);
+        setScore(null);
+        setReveal(false);
+    }, [size]);
+    useEffect(() => {
+        const g = gameRef.current;
+        const next = Number(speed);
+        const now = performance.now();
+        if (g) {
+            const remaining = Math.max(0, g.nextBell - now);
+            const gameLeft = remaining * g.speed;
+            if (g.phase !== "idle") {
+                g.phaseStart = now - ((now - g.phaseStart) * g.speed) / next;
+            }
+            g.speed = next;
+            g.nextBell = now + gameLeft / next;
+        }
+        speedRef.current = next;
+    }, [speed]);
+    const playDinnerBellRef = useRef(playDinnerBell);
+    playDinnerBellRef.current = playDinnerBell;
+    useEffect(() => {
+        let raf = 0;
+        let lastUi = 0;
+        const loop = (now) => {
+            const g = gameRef.current;
+            const canvas = canvasRef.current;
+            if (g && canvas) {
+                if (!endMessage(g) && now >= g.nextBell) {
+                    ring(g, now, true);
+                    playDinnerBellRef.current(false);
+                }
+                updateMotion(g, now);
+                const dpr = Math.min(window.devicePixelRatio || 1, 2);
+                if (canvas.width !== Math.round(g.W * dpr) || canvas.height !== Math.round(g.H * dpr)) {
+                    canvas.width = Math.round(g.W * dpr);
+                    canvas.height = Math.round(g.H * dpr);
+                }
+                const ctx = canvas.getContext("2d");
+                if (ctx) {
+                    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                    ctx.imageSmoothingEnabled = false;
+                    draw(ctx, g, now, flagsRef.current);
+                }
+                if (now - lastUi > 200) {
+                    lastUi = now;
+                    setTick((t) => t + 1);
+                }
+            }
+            raf = requestAnimationFrame(loop);
+        };
+        raf = requestAnimationFrame(loop);
+        return () => cancelAnimationFrame(raf);
+    }, []);
+    const g = gameRef.current;
+    const nTraitors = size === "50" ? 3 : 6;
+    const countdown = g ? Math.max(0, g.nextBell - performance.now()) : 60000;
+    const ending = g ? endMessage(g) : null;
+    const remainingPlayers = g ? g.players.filter((p) => !p.out).length : Number(size);
+    const onTap = (e) => {
+        const canvas = canvasRef.current;
+        const game = gameRef.current;
+        if (!canvas || !game)
+            return;
+        const rect = canvas.getBoundingClientRect();
+        const x = ((e.clientX - rect.left) / rect.width) * game.W;
+        const y = ((e.clientY - rect.top) / rect.height) * game.H;
+        let best = -1;
+        let bestD = 7;
+        for (const p of game.players) {
+            if (p.inside)
+                continue;
+            const d = Math.hypot(p.x - x, p.y - 4 - y);
+            if (d < bestD) {
+                bestD = d;
+                best = p.id;
+            }
+        }
+        if (best < 0) {
+            for (let i = 0; i < game.players.length; i++) {
+                const h = homeOf(i, game);
+                if (x >= h.left && x <= h.left + h.shopW && y >= h.top && y <= h.top + h.shopH) {
+                    best = i;
+                    break;
+                }
+            }
+        }
+        if (best < 0) {
+            bestD = 16;
+            for (const p of game.players) {
+                if (p.inside)
+                    continue;
+                const d = Math.hypot(p.x - x, p.y - 4 - y);
+                if (d < bestD) {
+                    bestD = d;
+                    best = p.id;
+                }
+            }
+        }
+        if (best < 0) {
+            const col = Math.max(0, Math.min(game.cols - 1, Math.floor((x - laneGap(game.cols) / 2) / game.cellW)));
+            const row = Math.floor((y - TOP) / game.cellH);
+            if (y >= TOP && col >= 0 && col < game.cols && row >= 0 && row < game.rows) {
+                const adjustedCol = game.cols === 8 && row === 12 ? col - 4 : col;
+                const idx = row * game.cols + adjustedCol;
+                if (adjustedCol >= 0 && idx < game.players.length)
+                    best = idx;
+            }
+        }
+        if (best < 0)
+            return;
+        setSelected(best);
+        if (!spectator && !accused) {
+            setSuspects((prev) => {
+                if (prev.includes(best))
+                    return prev.filter((s) => s !== best);
+                if (prev.length >= nTraitors)
+                    return prev;
+                return [...prev, best];
+            });
+        }
+    };
+    const changeSpectator = (v) => {
+        setSpectator(v);
+        if (!v)
+            setReveal(accused);
+    };
+    const ringNow = () => {
+        const game = gameRef.current;
+        if (!game || endMessage(game))
+            return;
+        playDinnerBell(true);
+        ring(game, performance.now(), true);
+        setTick((t) => t + 1);
+    };
+    const sim10 = () => {
+        const game = gameRef.current;
+        if (!game || endMessage(game))
+            return;
+        playDinnerBell(true);
+        if (game.phase !== "idle")
+            settle(game);
+        for (let i = 0; i < 10 && !endMessage(game); i++)
+            playRound(game, false);
+        game.nextBell = performance.now() + BELL_MS / game.speed;
+        game.bellAnim = performance.now();
+        setTick((t) => t + 1);
+    };
+    const accuse = () => {
+        const game = gameRef.current;
+        if (!game || suspects.length === 0)
+            return;
+        const hits = suspects.filter((id) => game.players[id].traitor).length;
+        setAccused(true);
+        setReveal(true);
+        setScore("You caught " + hits + " of " + game.traitors + " traitors.");
+    };
+    const newTown = () => {
+        gameRef.current = makeGame(Number(size), speedRef.current, performance.now());
+        setSelected(null);
+        setSuspects([]);
+        setAccused(false);
+        setScore(null);
+        setReveal(false);
+        setTick((t) => t + 1);
+    };
+    const sel = g && selected !== null ? g.players[selected] : null;
+    const byMoney = g ? [...g.players].sort((a, b) => b.money - a.money || a.id - b.id).slice(0, 5) : [];
+    const byVisitors = g ? [...g.players].sort((a, b) => b.visitors - a.visitors || a.id - b.id).slice(0, 5) : [];
+    const box = {
+        background: theme.bg.base,
+        color: theme.text.primary,
+        fontFamily: theme.font.family,
+        paddingTop: browserSpace
+            ? "calc(max(env(safe-area-inset-top, 0px), 16px) + 70px)"
+            : "max(env(safe-area-inset-top, 0px), 16px)",
+        paddingBottom: "env(safe-area-inset-bottom, 0px)",
+        paddingLeft: 8,
+        paddingRight: 8,
+        height: "100dvh",
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+        maxWidth: 480,
+        margin: "0 auto",
+        boxSizing: "border-box",
+    };
+    const muted = { color: theme.text.secondary, fontSize: 14, lineHeight: "20px", margin: "6px 0 0" };
+    const label = { color: theme.text.secondary, fontSize: 13, margin: "12px 0 6px" };
+    const row = { display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" };
+    const panel = {
+        border: "1px solid " + theme.border.default,
+        borderRadius: 12,
+        padding: "10px 12px",
+        marginTop: 12,
+    };
+    const line = (p, value) => (h("button", { key: p.id, onClick: () => setSelected(p.id), style: {
+            display: "flex",
+            justifyContent: "space-between",
+            width: "100%",
+            background: selected === p.id ? theme.fill.secondary : "transparent",
+            color: theme.text.primary,
+            border: "none",
+            borderBottom: "1px solid " + theme.border.subtle,
+            padding: "8px 4px",
+            fontSize: 15,
+            fontFamily: theme.font.family,
+            textAlign: "left",
+        } },
+        h("span", null,
+            "No. ",
+            p.id + 1,
+            !spectator && suspects.includes(p.id) ? "  · suspect" : "",
+            p.out ? "  · out" : ""),
+        h("span", null, value)));
+    const town = layout(Number(size));
+    const townW = available
+        ? Math.floor(Math.min(available.w, available.h * town.W / town.H))
+        : null;
+    return (h("div", { id: "game-root", ref: rootRef, style: box },
+        h("div", { id: "game-header", ref: headerRef, style: { flexShrink: 0, position: "static", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, minHeight: 28 } },
+            h("h1", { style: { fontSize: 18, lineHeight: "24px", margin: 0, whiteSpace: "nowrap" } }, "Traitor Town"),
+            h("div", { style: { fontSize: 14, lineHeight: "24px", fontWeight: 600, whiteSpace: "nowrap" } }, ending ? "Game over" : "Dinner time 🍔 " + fmtClock(countdown))),
+        h("canvas", { key: "town-canvas", ref: canvasRef, onClick: onTap, style: {
+                position: "static",
+                flexShrink: 0,
+                width: townW !== null ? townW + "px" : "min(100%, calc((100dvh - 150px) * " + town.W / town.H + "))",
+                height: "auto",
+                display: "block",
+                margin: "6px auto 0",
+                borderRadius: 8,
+                touchAction: "pan-y",
+                imageRendering: "pixelated",
+            } }),
+        h("div", { ref: controlsRef, id: "game-controls", style: { marginTop: 6, flexShrink: 0 } },
+            h("div", { style: { display: "grid", gridTemplateColumns: "minmax(0, 1.15fr) minmax(0, 1.3fr) minmax(0, .8fr)", gap: 5 }, className: "primary-controls" },
+                h(Button, { label: "Dinner time \uD83C\uDF54", onClick: ringNow, variant: "primary", disabled: !!ending }),
+                h(Button, { label: "Simulate 10 rounds", onClick: sim10, disabled: !!ending }),
+                h(Button, { label: "New town", onClick: newTown, variant: "quiet" })),
+            h("div", { className: "secondary-controls", style: { display: "flex", alignItems: "center", gap: 6, marginTop: 5 } },
+                h("div", { role: "group", "aria-label": "Town size", style: { flex: 1, minWidth: 0 } },
+                    h(Segmented, { value: size, onChange: (v) => setSize(v), options: [
+                            { value: "50", label: "50 players" },
+                            { value: "100", label: "100 players" },
+                        ] })),
+                h("span", { style: { color: theme.text.secondary, fontSize: 12 } }, "Speed"),
+                h("div", { role: "group", "aria-label": "Speed", style: { flex: 1, minWidth: 0 } },
+                    h(Segmented, { value: speed, onChange: (v) => setSpeed(v), options: [
+                            { value: "1", label: "1x" },
+                            { value: "2", label: "2x" },
+                            { value: "4", label: "4x" },
+                        ] })))),
+        h("div", { id: "game-details", role: "region", "aria-label": "Game details", tabIndex: 0, style: { flex: "1 1 0", minHeight: 0, marginTop: 6, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", touchAction: "pan-y", paddingBottom: 12 } },
+            h("div", { style: { display: "flex", alignItems: "stretch", gap: 6 } },
+                h("div", { style: { ...panel, flex: 1, minWidth: 0, marginTop: 0, padding: "0 12px" } },
+                    h(Toggle, { label: "Spectator view", value: spectator, onChange: changeSpectator })),
+                h("button", { type: "button", id: "sound-toggle", "aria-label": "Mute dinner bell", "aria-pressed": soundMuted ? "true" : "false", title: soundMuted ? "Unmute dinner bell" : "Mute dinner bell", onClick: toggleMute, style: { ...panel, marginTop: 0, width: 44, flexShrink: 0, padding: 0, fontSize: 20, color: theme.text.primary, background: theme.bg.base } },
+                    h("span", { "aria-hidden": "true" }, soundMuted ? "🔕" : "🔔"))),
+            ending ? (h("div", { role: "status", style: { ...panel, fontWeight: 600, fontSize: 16 } },
+                ending,
+                h("div", { style: { ...muted, fontWeight: 400 } }, "Tap New town to play again."))) : null,
+            h("div", { style: { ...muted, marginTop: 10, fontWeight: 600 }, "aria-live": "polite" },
+                "Round ",
+                g ? g.round : 0,
+                " \u00B7 ",
+                remainingPlayers,
+                " of ",
+                Number(size),
+                " players still in the game \u00B7 ",
+                Number(size) - remainingPlayers,
+                " shops closed"),
+            !spectator ? (h("div", { style: panel },
+                h("div", { style: { fontWeight: 600 } }, "Guess the traitors"),
+                h("p", { style: muted },
+                    "Suspects: ",
+                    suspects.length,
+                    " / ",
+                    nTraitors,
+                    suspects.length ? " — " + suspects.map((s) => "No. " + (s + 1)).join(", ") : ""),
+                h("div", { style: { ...row, marginTop: 8 } },
+                    h(Button, { label: "Accuse", onClick: accuse, variant: "primary", disabled: accused || suspects.length === 0 }),
+                    h(Button, { label: "Clear suspects", onClick: () => setSuspects([]), variant: "quiet", disabled: accused || suspects.length === 0 })),
+                score ? h("p", { style: { margin: "8px 0 0", fontSize: 16 } },
+                    score,
+                    " Traitors are now revealed.") : null,
+                !accused ? h("p", { style: muted }, "For a fresh mystery that you haven't watched as a spectator, tap New town.") : null)) : null,
+            h("div", { style: panel },
+                h("div", { style: { fontWeight: 600 } }, sel ? "No. " + (sel.id + 1) : "Tap someone"),
+                sel ? (h("div", { style: { marginTop: 6, fontSize: 15, lineHeight: "22px" } },
+                    h("div", null,
+                        spectator ? "Spectator-only money: " : "Money: ",
+                        pounds(sel.money)),
+                    h("div", null,
+                        "Visitors to their stall: ",
+                        sel.visitors),
+                    h("div", null,
+                        "Meals eaten out: ",
+                        sel.meals),
+                    h("div", null, sel.out ? "Shop closed — out of the game since round " + sel.closedRound : "Shop open — still in the game"),
+                    showRoles ? h("div", null, sel.traitor ? "Traitor" : "Faithful") : null)) : (h("p", { style: muted }, "Tap a person or their stall on the map to see money and visitors."))),
+            h("div", { style: panel },
+                h("div", { style: { fontWeight: 600 } }, "Most money"),
+                byMoney.map((p) => line(p, pounds(p.money))),
+                h("div", { style: { fontWeight: 600, marginTop: 12 } }, "Busiest stalls"),
+                byVisitors.map((p) => line(p, p.visitors + " visitors"))),
+            h("div", { style: { ...panel, marginTop: 12 } },
+                h("div", { style: { fontWeight: 600 } }, "How to play"),
+                h("p", { style: muted },
+                    "Everyone owns a food stall and starts with ",
+                    pounds(START_MONEY),
+                    ". When it's dinner time \uD83C\uDF54, each person walks to someone else's stall and pays the owner ",
+                    pounds(MEAL_PRICE),
+                    ". Most can eat anywhere. A few traitors only eat at other traitors' stalls. After each round's meals are paid, anyone with under ",
+                    pounds(MEAL_PRICE),
+                    " closes their shop and is out of the game.")),
+            h("span", { style: { display: "none" } }, tick))));
+}
+
+render();
+})();
+</script>
+</body>
+</html>
