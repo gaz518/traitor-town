@@ -187,7 +187,7 @@ const START_MONEY = 1000;
 const NEW_OWNER_MONEY = 2500;
 const MEAL_PRICE = 25;
 const BUY_THRESHOLD = 5000;
-const MIN_CLOSED_ROUNDS = 25;
+const MIN_CLOSED_ROUNDS = 11;
 const SUPPORT_ROUNDS = 2;
 const SUPPORT_THRESHOLD = 300;
 const SOLD_MS = 4500;
@@ -1936,7 +1936,10 @@ function App() {
                         " (round ",
                         b.round,
                         ")")),
-                    !sel.out && !sel.worker && sel.money >= BUY_THRESHOLD ? h("div", null, "Waiting to buy a shop that has been closed for at least 25 rounds") : null,
+                    !sel.out && !sel.worker && sel.money >= BUY_THRESHOLD ? h("div", null,
+                        "Waiting to buy a shop that has been closed for at least ",
+                        MIN_CLOSED_ROUNDS,
+                        " rounds") : null,
                     showRoles ? h("div", null, sel.traitor ? "Traitor" : "Faithful") : null)) : (h("p", { style: muted }, "Tap a person or their stall on the map to see money and visitors. Tap a house repeatedly to see its residents."))),
             h("div", { style: panel },
                 h("div", { style: { fontWeight: 600 } }, "Most money"),
