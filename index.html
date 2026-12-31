@@ -1401,10 +1401,10 @@ function App() {
             window.removeEventListener("pageshow", update);
         };
     }, []);
-    const flagsRef = useRef({ spectator: false, reveal: false, selected: null, suspects: [], dark: theme.kind === "dark" });
-    const [size, setSize] = useState("50");
+    const flagsRef = useRef({ spectator: true, reveal: true, selected: null, suspects: [], dark: theme.kind === "dark" });
+    const [size, setSize] = useState("100");
     const [speed, setSpeed] = useState("1");
-    const [spectator, setSpectator] = useState(false);
+    const [spectator, setSpectator] = useState(true);
     const [reveal, setReveal] = useState(false);
     const [selected, setSelected] = useState(null);
     const [suspects, setSuspects] = useState([]);
